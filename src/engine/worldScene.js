@@ -1,0 +1,1012 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { SHADERS } from '../shaders/nebulaShaders.js';
+import {
+  CONFIG,
+  MINERAL_TYPES,
+  SHIP_CLASSES,
+  TRAIL_COLORS,
+  STATE,
+  SCRATCH,
+  getCargoTotal,
+  getConstructedSegments,
+  persistProfiles,
+  advanceContract,
+  advanceOnboardingStep,
+  emitStateChange
+} from '../state/gameState.js';
+
+function createSeededRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function valueNoise3D(x, y, z) {
+  const hash = (a, b, c) => {
+    const s = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453123;
+    return s - Math.floor(s);
+  };
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy), uz = fz * fz * (3 - 2 * fz);
+  const nx00 = hash(ix, iy, iz) + (hash(ix + 1, iy, iz) - hash(ix, iy, iz)) * ux;
+  const nx10 = hash(ix, iy + 1, iz) + (hash(ix + 1, iy + 1, iz) - hash(ix, iy + 1, iz)) * ux;
+  const nx01 = hash(ix, iy, iz + 1) + (hash(ix + 1, iy, iz + 1) - hash(ix, iy, iz + 1)) * ux;
+  const nx11 = hash(ix, iy + 1, iz + 1) + (hash(ix + 1, iy + 1, iz + 1) - hash(ix, iy + 1, iz + 1)) * ux;
+  return (nx00 + (nx10 - nx00) * uy) + ((nx01 + (nx11 - nx01) * uy) - (nx00 + (nx10 - nx00) * uy)) * uz;
+}
+
+function createLowPolyRockGeometry(seed) {
+  const geo = new THREE.IcosahedronGeometry(1, 1);
+  const pos = geo.attributes.position;
+  const v = new THREE.Vector3();
+  const sOff = seed * 31.7;
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    v.multiplyScalar(0.72 + valueNoise3D(v.x * 1.8 + sOff, v.y * 1.8 + sOff, v.z * 1.8) * 0.52);
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function createWorldScene(canvas) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x050c19, CONFIG.world.fogDensity);
+  const camera = new THREE.PerspectiveCamera(CONFIG.physics.baseFov, window.innerWidth / window.innerHeight, 0.25, 2900);
+
+  const composer = new EffectComposer(renderer);
+  const renderPass = new RenderPass(scene, camera);
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.40, 0.65, 0.72);
+  const outputPass = new OutputPass();
+  composer.addPass(renderPass);
+  composer.addPass(bloomPass);
+  composer.addPass(outputPass);
+
+  scene.add(new THREE.HemisphereLight(0x284d85, 0x050811, 0.8));
+  const blueGiantLight = new THREE.DirectionalLight(0xa3e4ff, 2.5);
+  blueGiantLight.position.copy(CONFIG.world.blueGiantDir).multiplyScalar(550);
+  blueGiantLight.castShadow = true;
+  blueGiantLight.shadow.mapSize.set(1024, 1024);
+  scene.add(blueGiantLight);
+
+  const amberBounceLight = new THREE.DirectionalLight(0xfca311, 0.45);
+  amberBounceLight.position.set(-0.6, -0.5, 0.5);
+  scene.add(amberBounceLight);
+
+  // Skybox & Blue-Giant Star Corona
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uStarDir: { value: CONFIG.world.blueGiantDir },
+      uCamPos: { value: new THREE.Vector3() },
+      uOctaves: { value: 4 }
+    },
+    vertexShader: SHADERS.skyVertex,
+    fragmentShader: SHADERS.noise3D + SHADERS.skyFragment
+  });
+  const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(2200, 48, 32), skyMat);
+  scene.add(skyMesh);
+
+  const blueGiantCoronaMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: SHADERS.coronaVertex,
+    fragmentShader: SHADERS.coronaFragment
+  });
+  const blueGiantCorona = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), blueGiantCoronaMat);
+  blueGiantCorona.position.copy(CONFIG.world.blueGiantDir).multiplyScalar(CONFIG.world.blueGiantDistance);
+  scene.add(blueGiantCorona);
+
+  // Nebula Cloud Pockets
+  const cloudMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: { uTime: { value: 0 }, uOctaves: { value: 4 } },
+    vertexShader: SHADERS.cloudVertex,
+    fragmentShader: SHADERS.noise3D + SHADERS.cloudFragment
+  });
+  const nebulaClouds = new THREE.InstancedMesh(new THREE.PlaneGeometry(240, 240), cloudMat, CONFIG.world.nebulaCloudMax);
+  {
+    const rng = createSeededRng(4049);
+    const d = SCRATCH.dummy;
+    for (let i = 0; i < CONFIG.world.nebulaCloudMax; i++) {
+      const ang = rng() * Math.PI * 2, dist = 80 + rng() * 540;
+      d.position.set(Math.cos(ang) * dist, (rng() - 0.5) * 260, Math.sin(ang) * dist - 180);
+      d.rotation.set((rng() - 0.5) * 1.4, rng() * Math.PI * 2, (rng() - 0.5) * 1.4);
+      d.scale.setScalar(0.75 + rng() * 1.35);
+      d.updateMatrix();
+      nebulaClouds.setMatrixAt(i, d.matrix);
+    }
+    nebulaClouds.instanceMatrix.needsUpdate = true;
+    scene.add(nebulaClouds);
+  }
+
+  // Volumetric God-Rays
+  const godRayGeo = new THREE.ConeGeometry(1, 1, 24, 1, true);
+  godRayGeo.translate(0, -0.5, 0);
+  godRayGeo.rotateX(Math.PI * 0.5);
+  const godRayMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uBlueGiant: { value: new THREE.Color(0x7ad7ff) },
+      uAmber: { value: new THREE.Color(0xfca311) }
+    },
+    vertexShader: SHADERS.godRayVertex,
+    fragmentShader: SHADERS.godRayFragment
+  });
+  const godRays = new THREE.InstancedMesh(godRayGeo, godRayMat, CONFIG.world.godRayMax);
+  {
+    const rng = createSeededRng(8812);
+    const d = SCRATCH.dummy;
+    const target = new THREE.Vector3();
+    for (let i = 0; i < CONFIG.world.godRayMax; i++) {
+      const origin = CONFIG.world.blueGiantDir.clone().multiplyScalar(860);
+      origin.x += (rng() - 0.5) * 280;
+      origin.y += (rng() - 0.5) * 220;
+      if (i < 6) target.set(-48 + (rng() - 0.5) * 90, 18 + (rng() - 0.5) * 40, -305 + (rng() - 0.5) * 240);
+      else target.set((rng() - 0.5) * 440, (rng() - 0.5) * 260, (rng() - 0.5) * 380);
+      d.position.copy(origin);
+      d.lookAt(target);
+      const len = 980 + rng() * 540, rad = 46 + rng() * 90;
+      d.scale.set(rad, rad, len);
+      d.updateMatrix();
+      godRays.setMatrixAt(i, d.matrix);
+    }
+    godRays.instanceMatrix.needsUpdate = true;
+    scene.add(godRays);
+  }
+
+  // GPU Toroidal Dust Motes
+  const dustGeo = new THREE.BufferGeometry();
+  {
+    const pos = new Float32Array(CONFIG.world.dustMax * 3);
+    const seeds = new Float32Array(CONFIG.world.dustMax * 3);
+    const rng = createSeededRng(9137);
+    const box = CONFIG.world.dustBoxSize;
+    for (let i = 0; i < CONFIG.world.dustMax; i++) {
+      pos[i * 3 + 0] = (rng() - 0.5) * box;
+      pos[i * 3 + 1] = (rng() - 0.5) * box;
+      pos[i * 3 + 2] = (rng() - 0.5) * box;
+      seeds[i * 3 + 0] = rng();
+      seeds[i * 3 + 1] = rng() * Math.PI * 2;
+      seeds[i * 3 + 2] = rng();
+    }
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    dustGeo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 3));
+  }
+  const dustMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uCamPos: { value: new THREE.Vector3() },
+      uBoxSize: { value: CONFIG.world.dustBoxSize },
+      uPixelRatio: { value: 1 }
+    },
+    vertexShader: SHADERS.dustVertex,
+    fragmentShader: SHADERS.dustFragment
+  });
+  const dustPoints = new THREE.Points(dustGeo, dustMat);
+  dustPoints.frustumCulled = false;
+  scene.add(dustPoints);
+
+  // Central Star-Forge Orbital Ring (12 Constructible Segments)
+  const starForgeGroup = new THREE.Group();
+  starForgeGroup.position.copy(CONFIG.world.starForgePos);
+  starForgeGroup.rotation.set(0.22, -0.36, 0.14);
+  scene.add(starForgeGroup);
+  const forgeSegments = [];
+  let forgeCore = null;
+  let forgeLight = null;
+  {
+    const scaffoldMat = new THREE.MeshBasicMaterial({ color: 0x3b5998, wireframe: true, transparent: true, opacity: 0.38 });
+    const armorMat = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.38, metalness: 0.84, flatShading: true });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xe5e5e5, roughness: 0.32, metalness: 0.9 });
+
+    const segs = CONFIG.world.starForgeSegments;
+    const rad = CONFIG.world.starForgeRadius;
+    const arcGeo = new THREE.BoxGeometry(17.5, 4.8, 7.2);
+    const pylonGeo = new THREE.BoxGeometry(2.6, 10.5, 3.4);
+    const conduitGeo = new THREE.BoxGeometry(16.8, 1.2, 8.2);
+    const conduitGlowMat = new THREE.MeshStandardMaterial({ color: 0xfca311, emissive: 0xfca311, emissiveIntensity: 2.2 });
+
+    for (let i = 0; i < segs; i++) {
+      const theta = (i / segs) * Math.PI * 2;
+      const holder = new THREE.Group();
+      holder.position.set(Math.cos(theta) * rad, Math.sin(theta) * rad, 0);
+      holder.rotation.z = theta + Math.PI * 0.5;
+      starForgeGroup.add(holder);
+
+      const scaffold = new THREE.Mesh(arcGeo, scaffoldMat);
+      holder.add(scaffold);
+
+      const solidGroup = new THREE.Group();
+      solidGroup.visible = false;
+      solidGroup.add(new THREE.Mesh(arcGeo, armorMat));
+      solidGroup.add(new THREE.Mesh(pylonGeo, trimMat));
+      solidGroup.add(new THREE.Mesh(conduitGeo, conduitGlowMat));
+      holder.add(solidGroup);
+
+      forgeSegments.push({ scaffold, solidGroup, built: false });
+    }
+
+    starForgeGroup.add(new THREE.Mesh(
+      new THREE.TorusGeometry(13.5, 0.45, 10, 48),
+      new THREE.MeshBasicMaterial({ color: 0xfca311, transparent: true, opacity: 0.7 })
+    ));
+    forgeCore = new THREE.Mesh(
+      new THREE.OctahedronGeometry(3.8, 0),
+      new THREE.MeshStandardMaterial({ color: 0xe5e5e5, emissive: 0xfca311, emissiveIntensity: 1.8, wireframe: true })
+    );
+    starForgeGroup.add(forgeCore);
+    forgeLight = new THREE.PointLight(0xfca311, 180, 180, 1.4);
+    starForgeGroup.add(forgeLight);
+  }
+
+  function syncStarForgeVisuals(builtCount) {
+    for (let i = 0; i < forgeSegments.length; i++) {
+      const isBuilt = i < builtCount;
+      forgeSegments[i].built = isBuilt;
+      forgeSegments[i].solidGroup.visible = isBuilt;
+      forgeSegments[i].scaffold.visible = !isBuilt;
+    }
+    if (forgeLight) forgeLight.intensity = 160 + builtCount * 42;
+  }
+
+  // Hollow Derelict Megaship Rib-Cage (TITAN-IX)
+  const megashipGroup = new THREE.Group();
+  megashipGroup.position.copy(CONFIG.world.megashipPos);
+  megashipGroup.rotation.set(0.11, 0.34, -0.21);
+  scene.add(megashipGroup);
+  megashipGroup.updateMatrixWorld(true);
+  const megashipInvMatrix = new THREE.Matrix4().copy(megashipGroup.matrixWorld).invert();
+  const shipRingColliders = [];
+  const shipBoxColliders = [];
+  {
+    const ribMat = new THREE.MeshStandardMaterial({ color: 0x2a3950, roughness: 0.65, metalness: 0.78, flatShading: true });
+    const hullMat = new THREE.MeshStandardMaterial({ color: 0x162032, roughness: 0.78, metalness: 0.65, flatShading: true });
+    const conduitMat = new THREE.MeshStandardMaterial({ color: 0x14213d, emissive: 0x00f5d4, emissiveIntensity: 1.7 });
+
+    const rng = createSeededRng(2077);
+    const halfLen = CONFIG.world.megashipHalfLen;
+    const ringRadius = 36;
+    const d = SCRATCH.dummy;
+
+    const ribMats = [];
+    for (let r = 0; r < 15; r++) {
+      const z = -halfLen + (r / 14) * (halfLen * 2);
+      const rad = ringRadius * (1.0 - 0.18 * Math.pow(Math.abs(z) / halfLen, 1.8));
+      const breachCenter = (r % 3 === 1) ? rng() * Math.PI * 2 : -99;
+      shipRingColliders.push({ z, innerR: rad - 3.0, outerR: rad + 3.4, halfThick: 3.6, breachCenter, breachHalf: 0.58 });
+      for (let s = 0; s < 20; s++) {
+        const theta = (s / 20) * Math.PI * 2;
+        if (breachCenter > -10) {
+          let diff = Math.abs(theta - breachCenter);
+          if (diff > Math.PI) diff = Math.PI * 2 - diff;
+          if (diff < 0.58) continue;
+        }
+        d.position.set(Math.cos(theta) * rad, Math.sin(theta) * rad, z);
+        d.rotation.set(0, 0, theta + Math.PI * 0.5);
+        d.scale.set(0.92 + rng() * 0.16, 1, 1);
+        d.updateMatrix();
+        ribMats.push(d.matrix.clone());
+      }
+    }
+    const ribMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(11.5, 5.2, 6.5), ribMat, ribMats.length);
+    ribMats.forEach((m, i) => ribMesh.setMatrixAt(i, m));
+    ribMesh.instanceMatrix.needsUpdate = true;
+    megashipGroup.add(ribMesh);
+
+    const girderGeo = new THREE.BoxGeometry(5.5, 5.5, halfLen * 2 + 20);
+    for (const ang of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
+      const gx = Math.cos(ang) * (ringRadius + 1.5), gy = Math.sin(ang) * (ringRadius + 1.5);
+      const gMesh = new THREE.Mesh(girderGeo, ribMat);
+      gMesh.position.set(gx, gy, 0);
+      megashipGroup.add(gMesh);
+      shipBoxColliders.push({ minX: gx - 3.2, maxX: gx + 3.2, minY: gy - 3.2, maxY: gy + 3.2, minZ: -halfLen - 10, maxZ: halfLen + 10 });
+    }
+
+    const plateMats = [];
+    for (let z = -halfLen + 18; z <= halfLen - 18; z += 36) {
+      const rad = (ringRadius + 4.2) * (1.0 - 0.18 * Math.pow(Math.abs(z) / halfLen, 1.8));
+      for (let k = 0; k < 10; k++) {
+        if (rng() < 0.45) continue;
+        const theta = (k / 10) * Math.PI * 2 + z * 0.005;
+        d.position.set(Math.cos(theta) * rad, Math.sin(theta) * rad, z + (rng() - 0.5) * 6);
+        d.rotation.set((rng() - 0.5) * 0.14, (rng() - 0.5) * 0.1, theta + Math.PI * 0.5);
+        d.scale.set(0.85 + rng() * 0.35, 1, 0.8 + rng() * 0.4);
+        d.updateMatrix();
+        plateMats.push(d.matrix.clone());
+      }
+    }
+    const plateMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(18, 2.2, 34), hullMat, plateMats.length);
+    plateMats.forEach((m, i) => plateMesh.setMatrixAt(i, m));
+    plateMesh.instanceMatrix.needsUpdate = true;
+    megashipGroup.add(plateMesh);
+
+    const railGeo = new THREE.CylinderGeometry(0.55, 0.55, halfLen * 1.85, 8);
+    railGeo.rotateX(Math.PI * 0.5);
+    for (const ang of [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75]) {
+      const rail = new THREE.Mesh(railGeo, conduitMat);
+      rail.position.set(Math.cos(ang) * 29.5, Math.sin(ang) * 29.5, 0);
+      megashipGroup.add(rail);
+    }
+
+    const reactorRing = new THREE.Mesh(
+      new THREE.TorusGeometry(23, 2.1, 10, 32, Math.PI * 1.65),
+      new THREE.MeshStandardMaterial({ color: 0x20152d, emissive: 0xfca311, emissiveIntensity: 2.2 })
+    );
+    reactorRing.position.set(0, 0, -14);
+    reactorRing.rotation.z = 0.55;
+    megashipGroup.add(reactorRing);
+  }
+
+  // 420 Instanced Asteroids (Titanium, Helium-3, Aether Crystals)
+  const asteroidShaderMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOctaves: { value: 4 },
+      uStarDir: { value: CONFIG.world.blueGiantDir },
+      uFogDensity: { value: CONFIG.world.fogDensity },
+      uShipPos: { value: new THREE.Vector3() },
+      uShipDir: { value: new THREE.Vector3(0, 0, -1) },
+      uFloodOn: { value: 1.0 },
+      uScannerPulse: { value: -9999.0 },
+      uScannerMax: { value: 315.0 },
+      uScanHighlight: { value: 0.0 }
+    },
+    vertexShader: SHADERS.asteroidVertex,
+    fragmentShader: SHADERS.noise3D + SHADERS.asteroidFragment
+  });
+
+  const VARIANTS = CONFIG.world.asteroidVariants;
+  const PER_VARIANT = Math.ceil(CONFIG.world.asteroidCount / VARIANTS);
+  const asteroidMeshes = [];
+  const asteroids = [];
+  {
+    const rng = createSeededRng(5510);
+    const localCheck = new THREE.Vector3();
+    const d = SCRATCH.dummy;
+    for (let v = 0; v < VARIANTS; v++) {
+      const geo = createLowPolyRockGeometry(v + 1.3);
+      const instAttr = new Float32Array(PER_VARIANT * 4);
+      geo.setAttribute('aMineralData', new THREE.InstancedBufferAttribute(instAttr, 4));
+      const mesh = new THREE.InstancedMesh(geo, asteroidShaderMat, PER_VARIANT);
+      mesh.frustumCulled = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+
+      for (let i = 0; i < PER_VARIANT; i++) {
+        const pos = new THREE.Vector3();
+        let valid = false;
+        for (let tries = 0; tries < 25 && !valid; tries++) {
+          const ang = rng() * Math.PI * 2, rad = 54 + Math.pow(rng(), 0.72) * 560;
+          pos.set(Math.cos(ang) * rad, (rng() - 0.5) * 240, Math.sin(ang) * rad - 160);
+          if (pos.length() < 42 || pos.distanceTo(CONFIG.world.starForgePos) < 56) continue;
+          localCheck.copy(pos).applyMatrix4(megashipInvMatrix);
+          if (Math.abs(localCheck.z) < 238 && Math.hypot(localCheck.x, localCheck.y) < 46) continue;
+          valid = true;
+        }
+        const scale = 2.8 + Math.pow(rng(), 1.55) * 11.5;
+        const mRoll = rng();
+        const mineralType = pos.distanceTo(CONFIG.world.megashipPos) < 190
+          ? (mRoll < 0.55 ? 2 : 1)
+          : (mRoll < 0.48 ? 0 : (mRoll < 0.82 ? 1 : 2));
+        const maxOre = Math.round(scale * (mineralType === 2 ? 12 : 16));
+        const rec = {
+          variant: v,
+          instanceId: i,
+          position: pos,
+          scale,
+          radius: scale * 1.05,
+          quaternion: new THREE.Quaternion().setFromEuler(new THREE.Euler(rng() * 6.28, rng() * 6.28, rng() * 6.28)),
+          rotAxis: new THREE.Vector3(rng() - 0.5, rng() - 0.5, rng() - 0.5).normalize(),
+          rotSpeed: (0.06 + rng() * 0.24) * (rng() < 0.5 ? 1 : -1),
+          seed: rng() * 100,
+          mineralType,
+          ore: maxOre,
+          maxOre,
+          hitFlash: 0,
+          chunkAccum: 0,
+          respawnTimer: 0
+        };
+        asteroids.push(rec);
+
+        instAttr[i * 4 + 0] = rec.seed;
+        instAttr[i * 4 + 1] = rec.mineralType;
+        instAttr[i * 4 + 2] = 1.0;
+        instAttr[i * 4 + 3] = 0.0;
+
+        d.position.copy(rec.position);
+        d.quaternion.copy(rec.quaternion);
+        d.scale.setScalar(rec.scale);
+        d.updateMatrix();
+        mesh.setMatrixAt(i, d.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      scene.add(mesh);
+      asteroidMeshes.push(mesh);
+    }
+  }
+
+  // Player Ship Rig, Exterior Ship (Menu Orbit), Cockpit, Floodlight, Beams, Sparks, Ore & Trails
+  const shipGroup = new THREE.Group();
+  scene.add(shipGroup);
+  shipGroup.add(camera);
+
+  const rigAccentMat = new THREE.MeshBasicMaterial({ color: 0x00f5d4 });
+  const cockpitRig = new THREE.Group();
+  camera.add(cockpitRig);
+  {
+    const armMat = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.45, metalness: 0.85 });
+    const armGeo = new THREE.BoxGeometry(0.11, 0.09, 0.92);
+    const tipGeo = new THREE.CylinderGeometry(0.025, 0.045, 0.24, 8);
+    tipGeo.rotateX(Math.PI * 0.5);
+    for (const side of [-1, 1]) {
+      const arm = new THREE.Mesh(armGeo, armMat);
+      arm.position.set(side * 0.54, -0.35, -0.52);
+      arm.rotation.set(0.08, side * -0.14, 0);
+      cockpitRig.add(arm);
+      const tip = new THREE.Mesh(tipGeo, rigAccentMat);
+      tip.position.set(side * 0.58, -0.32, -0.95);
+      cockpitRig.add(tip);
+    }
+  }
+
+  const shipExterior = new THREE.Group();
+  shipGroup.add(shipExterior);
+  {
+    const hullExt = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.4, metalness: 0.85, flatShading: true });
+    const trimExt = new THREE.MeshStandardMaterial({ color: 0xe5e5e5, roughness: 0.35, metalness: 0.88 });
+    shipExterior.add(new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.15, 5.4), hullExt));
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(1.3, 2.6, 6), trimExt);
+    nose.rotation.x = -Math.PI * 0.5;
+    nose.position.z = -3.9;
+    shipExterior.add(nose);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.25, 2.1), hullExt);
+    wing.position.set(0, -0.1, 0.6);
+    shipExterior.add(wing);
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.65, 2.0), rigAccentMat);
+    canopy.position.set(0, 0.72, -1.0);
+    shipExterior.add(canopy);
+  }
+
+  const floodLight = new THREE.SpotLight(0xdaf4ff, 180, 260, Math.PI * 0.24, 0.55, 1.35);
+  floodLight.position.set(0, -0.2, -0.6);
+  const floodTarget = new THREE.Object3D();
+  floodTarget.position.set(0, 0, -40);
+  camera.add(floodLight, floodTarget);
+  floodLight.target = floodTarget;
+
+  const sonarSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 36, 24),
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: { uOpacity: { value: 0 }, uColor: { value: new THREE.Color(0xfca311) } },
+      vertexShader: SHADERS.sonarVertex,
+      fragmentShader: SHADERS.sonarFragment
+    })
+  );
+  sonarSphere.visible = false;
+  scene.add(sonarSphere);
+
+  const beamGeo = new THREE.CylinderGeometry(0.055, 0.08, 1, 8, 1, true);
+  beamGeo.translate(0, 0.5, 0);
+  beamGeo.rotateX(Math.PI * 0.5);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xfca311,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const beamLeft = new THREE.Mesh(beamGeo, beamMat);
+  const beamRight = new THREE.Mesh(beamGeo, beamMat);
+  beamLeft.visible = false;
+  beamRight.visible = false;
+  scene.add(beamLeft, beamRight);
+
+  // Pooled Impact Sparks, Collectible Ore Chunks, Tractor Lines & Thruster Trails
+  const SPARK_POOL = 220;
+  const sparkPos = new Float32Array(SPARK_POOL * 3);
+  const sparkVel = new Float32Array(SPARK_POOL * 3);
+  const sparkLife = new Float32Array(SPARK_POOL);
+  const sparkCol = new Float32Array(SPARK_POOL * 3);
+  let sparkCursor = 0;
+  const sparkGeo = new THREE.BufferGeometry();
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+  sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
+  const sparkPoints = new THREE.Points(
+    sparkGeo,
+    new THREE.PointsMaterial({ size: 0.9, vertexColors: true, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false })
+  );
+  sparkPoints.frustumCulled = false;
+  scene.add(sparkPoints);
+
+  function spawnSparks(origin, color, count = 6) {
+    for (let i = 0; i < count; i++) {
+      const idx = sparkCursor;
+      sparkCursor = (sparkCursor + 1) % SPARK_POOL;
+      sparkPos[idx * 3 + 0] = origin.x;
+      sparkPos[idx * 3 + 1] = origin.y;
+      sparkPos[idx * 3 + 2] = origin.z;
+      sparkVel[idx * 3 + 0] = (Math.random() - 0.5) * 22;
+      sparkVel[idx * 3 + 1] = (Math.random() - 0.5) * 22;
+      sparkVel[idx * 3 + 2] = (Math.random() - 0.5) * 22;
+      sparkCol[idx * 3 + 0] = color.r;
+      sparkCol[idx * 3 + 1] = color.g;
+      sparkCol[idx * 3 + 2] = color.b;
+      sparkLife[idx] = 0.35 + Math.random() * 0.35;
+    }
+    sparkGeo.attributes.position.needsUpdate = true;
+    sparkGeo.attributes.color.needsUpdate = true;
+  }
+
+  const ORE_POOL = 90;
+  const oreInstanced = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.58, 0), new THREE.MeshBasicMaterial({ color: 0xffffff }), ORE_POOL);
+  oreInstanced.frustumCulled = false;
+  scene.add(oreInstanced);
+  const orePool = [];
+  for (let i = 0; i < ORE_POOL; i++) {
+    orePool.push({ index: i, active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), type: 0, rot: Math.random() * 6.28, life: 0 });
+    SCRATCH.dummy.position.set(0, -99999, 0);
+    SCRATCH.dummy.scale.setScalar(0.001);
+    SCRATCH.dummy.updateMatrix();
+    oreInstanced.setMatrixAt(i, SCRATCH.dummy.matrix);
+    oreInstanced.setColorAt(i, MINERAL_TYPES[0].color);
+  }
+  oreInstanced.instanceMatrix.needsUpdate = true;
+  let oreCursor = 0;
+
+  function spawnOreChunk(worldPos, mineralType) {
+    const slot = orePool[oreCursor];
+    oreCursor = (oreCursor + 1) % ORE_POOL;
+    slot.active = true;
+    slot.pos.copy(worldPos);
+    slot.vel.set((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
+    slot.type = mineralType;
+    slot.life = 30;
+    oreInstanced.setColorAt(slot.index, MINERAL_TYPES[mineralType].color);
+    if (oreInstanced.instanceColor) oreInstanced.instanceColor.needsUpdate = true;
+  }
+
+  const tractorLinePos = new Float32Array(ORE_POOL * 2 * 3);
+  const tractorLineGeo = new THREE.BufferGeometry();
+  tractorLineGeo.setAttribute('position', new THREE.BufferAttribute(tractorLinePos, 3));
+  const tractorLines = new THREE.LineSegments(
+    tractorLineGeo,
+    new THREE.LineBasicMaterial({ color: 0xfca311, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending })
+  );
+  tractorLines.frustumCulled = false;
+  scene.add(tractorLines);
+
+  const THRUSTER_POOL = 140;
+  const trailPos = new Float32Array(THRUSTER_POOL * 3);
+  const trailVel = new Float32Array(THRUSTER_POOL * 3);
+  const trailLife = new Float32Array(THRUSTER_POOL);
+  for (let i = 0; i < THRUSTER_POOL; i++) trailPos[i * 3 + 1] = -99999;
+  let trailCursor = 0;
+  const trailGeo = new THREE.BufferGeometry();
+  trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+  const trailMat = new THREE.PointsMaterial({ size: 0.72, color: 0xfca311, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+  const thrusterTrails = new THREE.Points(trailGeo, trailMat);
+  thrusterTrails.frustumCulled = false;
+  scene.add(thrusterTrails);
+
+  function spawnThrusterTrail(origin, dirBack, boost) {
+    const idx = trailCursor;
+    trailCursor = (trailCursor + 1) % THRUSTER_POOL;
+    trailPos[idx * 3 + 0] = origin.x + (Math.random() - 0.5) * 0.25;
+    trailPos[idx * 3 + 1] = origin.y + (Math.random() - 0.5) * 0.25;
+    trailPos[idx * 3 + 2] = origin.z + (Math.random() - 0.5) * 0.25;
+    const spd = boost ? 26 : 12;
+    trailVel[idx * 3 + 0] = dirBack.x * spd + (Math.random() - 0.5) * 2.5;
+    trailVel[idx * 3 + 1] = dirBack.y * spd + (Math.random() - 0.5) * 2.5;
+    trailVel[idx * 3 + 2] = dirBack.z * spd + (Math.random() - 0.5) * 2.5;
+    trailLife[idx] = boost ? 0.55 : 0.35;
+  }
+
+  function applyQualityPreset(level) {
+    const p = CONFIG.qualityPresets[level] || CONFIG.qualityPresets.high;
+    STATE.quality = CONFIG.qualityPresets[level] ? level : 'high';
+    const dpr = Math.min(window.devicePixelRatio || 1, p.maxDpr);
+    STATE.appliedDpr = dpr;
+
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = p.shadows;
+    blueGiantLight.castShadow = p.shadows;
+
+    composer.setPixelRatio(dpr);
+    composer.setSize(window.innerWidth, window.innerHeight);
+    bloomPass.enabled = p.bloom;
+    bloomPass.strength = p.bloomStrength;
+    bloomPass.setSize(window.innerWidth, window.innerHeight);
+
+    dustMat.uniforms.uPixelRatio.value = dpr;
+    dustGeo.setDrawRange(0, p.dust);
+    nebulaClouds.count = p.clouds;
+    godRays.count = p.rays;
+    skyMat.uniforms.uOctaves.value = p.octaves;
+    cloudMat.uniforms.uOctaves.value = p.octaves;
+    asteroidShaderMat.uniforms.uOctaves.value = p.octaves;
+
+    emitStateChange('qualityChanged', { level: STATE.quality, label: p.label });
+  }
+
+  function evaluateAutoAdaptiveScaler(now, rawMs) {
+    STATE.avgFrameMs = STATE.avgFrameMs * 0.9 + rawMs * 0.1;
+    STATE.fps = Math.round(1000 / Math.max(1, STATE.avgFrameMs));
+    if (!STATE.autoQuality || now - STATE.bootTime < CONFIG.adaptiveScaler.graceMs) return;
+
+    if (rawMs > CONFIG.adaptiveScaler.frameBudgetMs) STATE.overBudgetCount++;
+    else STATE.overBudgetCount = Math.max(0, STATE.overBudgetCount - 1);
+
+    if (now - STATE.lastScalerEval >= CONFIG.adaptiveScaler.checkIntervalMs) {
+      STATE.lastScalerEval = now;
+      if (STATE.overBudgetCount >= CONFIG.adaptiveScaler.overBudgetThreshold) {
+        STATE.overBudgetCount = 0;
+        if (STATE.quality === 'high') applyQualityPreset('medium');
+        else if (STATE.quality === 'medium') applyQualityPreset('low');
+      }
+    }
+  }
+
+  function handleViewportResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    applyQualityPreset(STATE.quality);
+  }
+
+  let orientTimer = null;
+  const onOrientation = () => {
+    clearTimeout(orientTimer);
+    orientTimer = setTimeout(handleViewportResize, 100);
+  };
+  window.addEventListener('resize', handleViewportResize);
+  window.addEventListener('orientationchange', onOrientation);
+
+  function syncProgressionVisuals() {
+    const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
+    rigAccentMat.color.setHex(cls.accentHex);
+    const tc = TRAIL_COLORS[STATE.thrusterTrail] || TRAIL_COLORS.amber;
+    trailMat.color.setHex(tc.hex);
+    asteroidShaderMat.uniforms.uScannerMax.value = STATE.scannerRange;
+    syncStarForgeVisuals(getConstructedSegments());
+  }
+
+  function toggleFloodlights() {
+    STATE.floodLightOn = !STATE.floodLightOn;
+    floodLight.intensity = STATE.floodLightOn ? 180 : 0;
+    asteroidShaderMat.uniforms.uFloodOn.value = STATE.floodLightOn ? 1.0 : 0.0;
+    emitStateChange('toast', { message: STATE.floodLightOn ? 'FLOODLIGHTS: ON' : 'FLOODLIGHTS: OFF' });
+  }
+
+  function triggerSonarWave() {
+    if (STATE.sonarCooldown > 0) return null;
+    STATE.sonarRadius = 0;
+    STATE.sonarCooldown = 3.2;
+    STATE.scanHighlight = 1.0;
+    sonarSphere.position.copy(shipGroup.position);
+    sonarSphere.visible = true;
+    emitStateChange('toast', { message: `3D SONAR SCAN • ${STATE.scannerRange}M` });
+    advanceOnboardingStep(2);
+    advanceContract('sonar', 1);
+
+    const list = [];
+    for (let i = 0; i < asteroids.length; i++) {
+      const a = asteroids[i];
+      if (a.respawnTimer > 0 || a.ore <= 0) continue;
+      const d = shipGroup.position.distanceTo(a.position);
+      if (d <= STATE.scannerRange) list.push({ name: MINERAL_TYPES[a.mineralType].name, d });
+    }
+    list.sort((a, b) => a.d - b.d);
+    return list;
+  }
+
+  function updateEnvironment(dt, elapsed) {
+    skyMat.uniforms.uTime.value = elapsed;
+    skyMat.uniforms.uCamPos.value.copy(shipGroup.position);
+    skyMesh.position.copy(shipGroup.position);
+    blueGiantCoronaMat.uniforms.uTime.value = elapsed;
+    blueGiantCorona.lookAt(shipGroup.position);
+    cloudMat.uniforms.uTime.value = elapsed;
+    godRayMat.uniforms.uTime.value = elapsed;
+    dustMat.uniforms.uTime.value = elapsed;
+    dustMat.uniforms.uCamPos.value.copy(shipGroup.position);
+    if (forgeCore) {
+      forgeCore.rotation.y = elapsed * 0.7;
+      forgeCore.rotation.x = elapsed * 0.35;
+    }
+
+    asteroidShaderMat.uniforms.uTime.value = elapsed;
+    asteroidShaderMat.uniforms.uShipPos.value.copy(shipGroup.position);
+    asteroidShaderMat.uniforms.uShipDir.value.copy(SCRATCH.fwd);
+
+    for (let v = 0; v < VARIANTS; v++) {
+      const mesh = asteroidMeshes[v];
+      const attr = mesh.geometry.attributes.aMineralData;
+      let dirty = false;
+      for (let i = 0; i < PER_VARIANT; i++) {
+        const a = asteroids[v * PER_VARIANT + i];
+        if (a.respawnTimer > 0) {
+          a.respawnTimer -= dt;
+          if (a.respawnTimer <= 0) {
+            a.ore = a.maxOre;
+            attr.array[i * 4 + 2] = 1.0;
+            dirty = true;
+            SCRATCH.scaleVec.setScalar(a.scale);
+            SCRATCH.mat4.compose(a.position, a.quaternion, SCRATCH.scaleVec);
+            mesh.setMatrixAt(i, SCRATCH.mat4);
+          }
+          continue;
+        }
+        SCRATCH.rotQuat.setFromAxisAngle(a.rotAxis, a.rotSpeed * dt);
+        a.quaternion.premultiply(SCRATCH.rotQuat).normalize();
+        SCRATCH.scaleVec.setScalar(a.scale);
+        SCRATCH.mat4.compose(a.position, a.quaternion, SCRATCH.scaleVec);
+        mesh.setMatrixAt(i, SCRATCH.mat4);
+        if (a.hitFlash > 0) {
+          a.hitFlash = Math.max(0, a.hitFlash - dt * 3.5);
+          attr.array[i * 4 + 3] = a.hitFlash;
+          dirty = true;
+        }
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (dirty) attr.needsUpdate = true;
+    }
+  }
+
+  function updateCombatAndHarvest(dt, { isBoosting, wantsMining, onOreCollected }) {
+    SCRATCH.rayOrigin.copy(shipGroup.position);
+    SCRATCH.rayDir.copy(SCRATCH.fwd);
+    let bestDist = 260;
+    let bestAst = null;
+    for (let i = 0; i < asteroids.length; i++) {
+      const a = asteroids[i];
+      if (a.respawnTimer > 0) continue;
+      SCRATCH.toCenter.subVectors(a.position, SCRATCH.rayOrigin);
+      const proj = SCRATCH.toCenter.dot(SCRATCH.rayDir);
+      if (proj < 0 || proj > bestDist) continue;
+      const perpSq = SCRATCH.toCenter.lengthSq() - proj * proj;
+      if (perpSq <= a.radius * a.radius) {
+        const t = proj - Math.sqrt(Math.max(0, a.radius * a.radius - perpSq));
+        if (t > 0 && t < bestDist) {
+          bestDist = t;
+          bestAst = a;
+        }
+      }
+    }
+
+    const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
+    let extracting = false;
+    if (wantsMining) {
+      STATE.energy = Math.max(0, STATE.energy - 13 * dt);
+      const len = (bestAst && bestDist <= 115) ? bestDist : 115;
+      SCRATCH.hitPoint.copy(SCRATCH.rayOrigin).addScaledVector(SCRATCH.rayDir, len);
+      for (const [beam, ox] of [[beamLeft, -0.56], [beamRight, 0.56]]) {
+        SCRATCH.emitterWorld.set(ox, -0.34, -0.82).applyQuaternion(shipGroup.quaternion).add(shipGroup.position);
+        beam.position.copy(SCRATCH.emitterWorld);
+        beam.lookAt(SCRATCH.hitPoint);
+        beam.scale.set(1, 1, SCRATCH.emitterWorld.distanceTo(SCRATCH.hitPoint));
+        beam.visible = true;
+      }
+      if (bestAst && bestDist <= 115 && bestAst.ore > 0) {
+        extracting = true;
+        STATE.shake = Math.max(STATE.shake, 0.055);
+        const mined = Math.min(bestAst.ore, 20 * cls.laserMult * (1 + (STATE.upgrades.laser - 1) * 0.28) * dt);
+        bestAst.ore -= mined;
+        bestAst.chunkAccum += mined;
+        bestAst.hitFlash = 1.0;
+        const mCol = MINERAL_TYPES[bestAst.mineralType].color;
+        if (Math.random() < 0.78) spawnSparks(SCRATCH.hitPoint, mCol, 2);
+        const attr = asteroidMeshes[bestAst.variant].geometry.attributes.aMineralData;
+        attr.array[bestAst.instanceId * 4 + 2] = Math.max(0, bestAst.ore / bestAst.maxOre);
+        attr.array[bestAst.instanceId * 4 + 3] = 1.0;
+        attr.needsUpdate = true;
+        if (bestAst.ore <= 0) {
+          spawnSparks(bestAst.position, mCol, 24);
+          bestAst.respawnTimer = 45;
+          SCRATCH.scaleVec.setScalar(0.001);
+          SCRATCH.mat4.compose(bestAst.position, bestAst.quaternion, SCRATCH.scaleVec);
+          asteroidMeshes[bestAst.variant].setMatrixAt(bestAst.instanceId, SCRATCH.mat4);
+          asteroidMeshes[bestAst.variant].instanceMatrix.needsUpdate = true;
+        }
+        while (bestAst.chunkAccum >= 6.5) {
+          bestAst.chunkAccum -= 6.5;
+          spawnOreChunk(SCRATCH.hitPoint, bestAst.mineralType);
+        }
+      }
+    } else {
+      beamLeft.visible = false;
+      beamRight.visible = false;
+    }
+
+    // Sparks update
+    let sparksDirty = false;
+    for (let i = 0; i < SPARK_POOL; i++) {
+      if (sparkLife[i] > 0) {
+        sparkLife[i] -= dt;
+        sparkPos[i * 3 + 0] += sparkVel[i * 3 + 0] * dt;
+        sparkPos[i * 3 + 1] += sparkVel[i * 3 + 1] * dt;
+        sparkPos[i * 3 + 2] += sparkVel[i * 3 + 2] * dt;
+        if (sparkLife[i] <= 0) sparkPos[i * 3 + 1] = -99999;
+        sparksDirty = true;
+      }
+    }
+    if (sparksDirty) sparkGeo.attributes.position.needsUpdate = true;
+
+    // Tractor-beam ore chunks update
+    const magnetRange = 34 + (STATE.scannerLevel - 1) * 10;
+    const holdFull = getCargoTotal() >= STATE.cargoCapacity;
+    let oreDirty = false;
+    let lineVerts = 0;
+    SCRATCH.tractorOrigin.set(0, -0.42, -0.75).applyQuaternion(shipGroup.quaternion).add(shipGroup.position);
+    for (let i = 0; i < ORE_POOL; i++) {
+      const o = orePool[i];
+      if (!o.active) continue;
+      o.life -= dt;
+      o.rot += dt * 3.2;
+      SCRATCH.toCenter.subVectors(shipGroup.position, o.pos);
+      const dist = SCRATCH.toCenter.length();
+      if (!holdFull && dist < magnetRange) {
+        SCRATCH.toCenter.divideScalar(Math.max(dist, 0.01));
+        o.vel.addScaledVector(SCRATCH.toCenter, 38 * dt * 2.5);
+        tractorLinePos[lineVerts * 3 + 0] = SCRATCH.tractorOrigin.x;
+        tractorLinePos[lineVerts * 3 + 1] = SCRATCH.tractorOrigin.y;
+        tractorLinePos[lineVerts * 3 + 2] = SCRATCH.tractorOrigin.z;
+        tractorLinePos[(lineVerts + 1) * 3 + 0] = o.pos.x;
+        tractorLinePos[(lineVerts + 1) * 3 + 1] = o.pos.y;
+        tractorLinePos[(lineVerts + 1) * 3 + 2] = o.pos.z;
+        lineVerts += 2;
+      }
+      o.vel.multiplyScalar(Math.exp(-1.1 * dt));
+      o.pos.addScaledVector(o.vel, dt);
+      if (!holdFull && dist < 4.4) {
+        o.active = false;
+        STATE.cargo[o.type]++;
+        if (onOreCollected) onOreCollected(o.type);
+        emitStateChange('hudUpdate');
+        persistProfiles();
+        advanceOnboardingStep(3);
+        advanceContract('mine', 1, o.type);
+        SCRATCH.dummy.position.set(0, -99999, 0);
+        SCRATCH.dummy.scale.setScalar(0.001);
+        SCRATCH.dummy.updateMatrix();
+        oreInstanced.setMatrixAt(i, SCRATCH.dummy.matrix);
+      } else if (o.life <= 0) {
+        o.active = false;
+        SCRATCH.dummy.position.set(0, -99999, 0);
+        SCRATCH.dummy.scale.setScalar(0.001);
+        SCRATCH.dummy.updateMatrix();
+        oreInstanced.setMatrixAt(i, SCRATCH.dummy.matrix);
+      } else {
+        SCRATCH.dummy.position.copy(o.pos);
+        SCRATCH.dummy.rotation.set(o.rot, o.rot * 0.7, 0);
+        SCRATCH.dummy.scale.setScalar(1);
+        SCRATCH.dummy.updateMatrix();
+        oreInstanced.setMatrixAt(i, SCRATCH.dummy.matrix);
+      }
+      oreDirty = true;
+    }
+    if (oreDirty) oreInstanced.instanceMatrix.needsUpdate = true;
+    tractorLineGeo.setDrawRange(0, lineVerts);
+    tractorLineGeo.attributes.position.needsUpdate = true;
+
+    // Thruster exhaust trails
+    if (STATE.playing && SCRATCH.thrust.lengthSq() > 0.001) {
+      SCRATCH.emitterWorld.copy(shipGroup.position).addScaledVector(SCRATCH.fwd, -2.0).addScaledVector(SCRATCH.up, -0.5);
+      spawnThrusterTrail(SCRATCH.emitterWorld, SCRATCH.toCenter.copy(SCRATCH.fwd).negate(), isBoosting);
+    }
+    let trailDirty = false;
+    for (let i = 0; i < THRUSTER_POOL; i++) {
+      if (trailLife[i] > 0) {
+        trailLife[i] -= dt;
+        trailPos[i * 3 + 0] += trailVel[i * 3 + 0] * dt;
+        trailPos[i * 3 + 1] += trailVel[i * 3 + 1] * dt;
+        trailPos[i * 3 + 2] += trailVel[i * 3 + 2] * dt;
+        if (trailLife[i] <= 0) trailPos[i * 3 + 1] = -99999;
+        trailDirty = true;
+      }
+    }
+    if (trailDirty) trailGeo.attributes.position.needsUpdate = true;
+
+    // Sonar pulse visual expansion
+    if (STATE.sonarCooldown > 0) STATE.sonarCooldown = Math.max(0, STATE.sonarCooldown - dt);
+    if (STATE.scanHighlight > 0) {
+      STATE.scanHighlight = Math.max(0, STATE.scanHighlight - dt * 0.22);
+    }
+    if (STATE.sonarRadius >= 0) {
+      STATE.sonarRadius += 210 * dt;
+      sonarSphere.material.uniforms.uOpacity.value = Math.max(0, 0.75 * (1 - STATE.sonarRadius / STATE.scannerRange));
+      sonarSphere.scale.setScalar(Math.max(1, STATE.sonarRadius));
+      if (STATE.sonarRadius > STATE.scannerRange) {
+        STATE.sonarRadius = -9999;
+        sonarSphere.visible = false;
+      }
+    }
+    asteroidShaderMat.uniforms.uScannerPulse.value = STATE.sonarRadius;
+    asteroidShaderMat.uniforms.uScanHighlight.value = STATE.scanHighlight;
+
+    const dForge = shipGroup.position.distanceTo(CONFIG.world.starForgePos);
+    SCRATCH.localShip.copy(shipGroup.position).applyMatrix4(megashipInvMatrix);
+    const inShip = Math.abs(SCRATCH.localShip.z) < 220 && Math.hypot(SCRATCH.localShip.x, SCRATCH.localShip.y) < 35;
+
+    return { bestAst, bestDist, extracting, dForge, inShip };
+  }
+
+  function render() {
+    if (bloomPass.enabled) composer.render();
+    else renderer.render(scene, camera);
+  }
+
+  function dispose() {
+    window.removeEventListener('resize', handleViewportResize);
+    window.removeEventListener('orientationchange', onOrientation);
+    clearTimeout(orientTimer);
+    scene.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+    composer.dispose();
+    renderer.dispose();
+  }
+
+  return {
+    canvas,
+    renderer,
+    scene,
+    camera,
+    shipGroup,
+    cockpitRig,
+    shipExterior,
+    asteroids,
+    megashipGroup,
+    megashipInvMatrix,
+    shipRingColliders,
+    forgeSegments,
+    applyQualityPreset,
+    evaluateAutoAdaptiveScaler,
+    handleViewportResize,
+    syncProgressionVisuals,
+    toggleFloodlights,
+    triggerSonarWave,
+    spawnForgeSparks: (mineralType, count = 18) => spawnSparks(CONFIG.world.starForgePos, MINERAL_TYPES[mineralType].color, count),
+    updateEnvironment,
+    updateCombatAndHarvest,
+    render,
+    dispose
+  };
+}

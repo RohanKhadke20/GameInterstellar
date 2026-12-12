@@ -1,0 +1,930 @@
+import * as THREE from 'three';
+import {
+  CONFIG,
+  SHIP_CLASSES,
+  MINERAL_TYPES,
+  TRAIL_COLORS,
+  DRYDOCK_UPGRADES,
+  ONBOARDING_TIPS,
+  STATE,
+  SCRATCH,
+  sanitizeCallsign,
+  getUpgradeCost,
+  getCargoTotal,
+  getConstructedSegments,
+  getStarForgeProgressPct,
+  getPilotProfiles,
+  persistProfiles,
+  recomputeProgression,
+  loadPilotProfile,
+  createNewPilotProfile,
+  resetPilotProfile,
+  sellMineral,
+  sellAllMinerals,
+  purchaseUpgrade,
+  purchaseRepairKit,
+  useRepairKit,
+  setThrusterTrail,
+  contributeMineral,
+  contributeAllMinerals,
+  advanceOnboardingStep,
+  skipOnboarding,
+  rotateContracts,
+  advanceContract,
+  subscribeState
+} from '../state/gameState.js';
+
+export function createUIManager({ world, audio, flight }) {
+  const { camera, shipGroup, asteroids } = world;
+  const DRYDOCK_TABS = ['refinery', 'upgrades', 'cosmetics', 'megastructure', 'contracts'];
+
+  const dom = {
+    hud: document.getElementById('hud'),
+    overlayMenu: document.getElementById('overlay-menu'),
+    overlayDrydock: document.getElementById('overlay-drydock'),
+    overlayPause: document.getElementById('overlay-pause'),
+    overlayControls: document.getElementById('overlay-controls'),
+    inputCallsign: document.getElementById('input-callsign'),
+    btnNewPilot: document.getElementById('btn-new-pilot'),
+    btnContinue: document.getElementById('btn-continue'),
+    btnResetSave: document.getElementById('btn-reset-save'),
+    pilotStatusBadge: document.getElementById('pilot-status-badge'),
+    savedPilotsList: document.getElementById('saved-pilots-list'),
+    btnLaunch: document.getElementById('btn-launch'),
+    commsTipCard: document.getElementById('comms-tip-card'),
+    toast: document.getElementById('toast'),
+    boostVignette: document.getElementById('boost-vignette'),
+    damageFlash: document.getElementById('damage-flash'),
+    sonarContacts: document.getElementById('sonar-contacts'),
+    radarCanvas: document.getElementById('radar-canvas'),
+    radarRangeLbl: document.getElementById('radar-range-lbl')
+  };
+
+  const radarCtx = dom.radarCanvas.getContext('2d');
+  let toastTimer = 0;
+
+  function showToast(msg) {
+    dom.toast.textContent = msg;
+    dom.toast.style.opacity = '1';
+    toastTimer = 2.6;
+  }
+
+  function syncAudioButtons() {
+    const txt = STATE.audioEnabled ? 'SFX: ON' : 'SFX: OFF';
+    document.getElementById('btn-hud-audio').textContent = txt;
+    document.getElementById('btn-menu-audio').textContent = txt;
+  }
+
+  function toggleAudioMute() {
+    audio.unlock();
+    STATE.audioEnabled = !STATE.audioEnabled;
+    audio.syncVolumes();
+    syncAudioButtons();
+    persistProfiles();
+  }
+
+  function syncQualityUI(label) {
+    const p = CONFIG.qualityPresets[STATE.quality] || CONFIG.qualityPresets.high;
+    const lbl = label || p.label;
+    document.getElementById('btn-hud-qual').textContent = `${STATE.autoQuality ? 'AUTO' : 'MAN'}: ${lbl}`;
+    document.querySelectorAll('#quality-selector .seg-btn, #pause-quality-selector .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.q === STATE.quality);
+    });
+  }
+
+  function syncShipClassUI() {
+    const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
+    document.getElementById('hud-pilot-label').textContent = `${STATE.callsign} // ${cls.short}`;
+    document.querySelectorAll('#ship-selector .ship-card').forEach((c) => {
+      c.classList.toggle('selected', c.dataset.ship === STATE.shipClass);
+    });
+    const tc = TRAIL_COLORS[STATE.thrusterTrail] || TRAIL_COLORS.amber;
+    dom.boostVignette.style.background = `radial-gradient(circle at center, transparent 54%, ${tc.vig} 88%, rgba(20, 33, 61, 0.55) 100%)`;
+    document.querySelectorAll('#trail-color-selector .trail-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.trail === STATE.thrusterTrail);
+    });
+  }
+
+  function updateHudCargoAndForge() {
+    const built = getConstructedSegments();
+    const pct = getStarForgeProgressPct();
+    document.getElementById('val-forge-pct').textContent = `${pct}% (${built}/${CONFIG.world.starForgeSegments})`;
+    document.getElementById('bar-forge').style.width = `${pct}%`;
+
+    const tot = getCargoTotal();
+    document.getElementById('val-cargo-cap').textContent = `${tot} / ${STATE.cargoCapacity}`;
+    document.getElementById('bar-cargo').style.width = `${Math.min(100, (tot / STATE.cargoCapacity) * 100)}%`;
+    document.getElementById('val-ore-ti').textContent = STATE.cargo[0];
+    document.getElementById('val-ore-he').textContent = STATE.cargo[1];
+    document.getElementById('val-ore-ae').textContent = STATE.cargo[2];
+    document.getElementById('val-credits').textContent = `${STATE.credits} CR`;
+    document.getElementById('val-kits').textContent = STATE.repairKits;
+    document.getElementById('val-lvl-thrust').textContent = `LV ${STATE.thrustLevel}`;
+    document.getElementById('val-lvl-scan').textContent = `${STATE.scannerRange}m`;
+  }
+
+  function refreshPilotUI() {
+    const cs = sanitizeCallsign(dom.inputCallsign.value || STATE.callsign);
+    const profiles = getPilotProfiles();
+    const existing = profiles[cs];
+    dom.btnContinue.disabled = !existing;
+    if (existing) {
+      const maxPts = CONFIG.world.starForgeSegments * CONFIG.world.pointsPerSegment;
+      const pct = Math.min(100, Math.round(((existing.forgePoints || 0) / maxPts) * 100));
+      dom.pilotStatusBadge.textContent = `SAVED PROFILE: ${cs} (${pct}% FORGE • ${existing.credits || 0} CR)`;
+      dom.pilotStatusBadge.style.color = '#FCA311';
+    } else {
+      dom.pilotStatusBadge.textContent = `NEW CALLSIGN READY: ${cs}`;
+      dom.pilotStatusBadge.style.color = '#9aa7bd';
+    }
+
+    const keys = Object.keys(profiles);
+    dom.savedPilotsList.innerHTML = keys.length
+      ? '<span>SAVED:</span>' + keys.slice(0, 5).map((k) => `<button class="pilot-chip ${k === STATE.callsign ? 'active' : ''}" data-pilot="${k}">${k}</button>`).join('')
+      : '';
+    dom.savedPilotsList.querySelectorAll('.pilot-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        if (loadPilotProfile(chip.dataset.pilot)) {
+          dom.inputCallsign.value = STATE.callsign;
+        }
+      });
+    });
+  }
+
+  function renderOnboardingTip() {
+    if (STATE.tourCompleted || !STATE.playing) {
+      dom.commsTipCard.classList.add('hidden');
+      return;
+    }
+    const idx = Math.max(0, Math.min(ONBOARDING_TIPS.length - 1, STATE.tourStep));
+    const tip = ONBOARDING_TIPS[idx];
+    document.getElementById('tip-step').textContent = `${idx + 1}/${ONBOARDING_TIPS.length}`;
+    document.getElementById('tip-title').textContent = tip.title;
+    document.getElementById('tip-body').textContent = tip.body;
+    document.getElementById('btn-tip-next').textContent = idx === ONBOARDING_TIPS.length - 1 ? 'FINISH' : 'NEXT';
+    dom.commsTipCard.classList.remove('hidden');
+  }
+
+  function refreshDrydockUI() {
+    const built = getConstructedSegments();
+    const maxPts = CONFIG.world.starForgeSegments * CONFIG.world.pointsPerSegment;
+    const pct = getStarForgeProgressPct();
+    document.getElementById('drydock-credits').textContent = `${STATE.credits} CR`;
+    document.getElementById('drydock-forge').textContent = `${pct}%`;
+
+    document.getElementById('shop-qty-ti').textContent = STATE.cargo[0];
+    document.getElementById('shop-qty-he').textContent = STATE.cargo[1];
+    document.getElementById('shop-qty-ae').textContent = STATE.cargo[2];
+    document.getElementById('mega-qty-ti').textContent = STATE.cargo[0];
+    document.getElementById('mega-qty-he').textContent = STATE.cargo[1];
+    document.getElementById('mega-qty-ae').textContent = STATE.cargo[2];
+    document.getElementById('mega-seg-count').textContent = `${built} / ${CONFIG.world.starForgeSegments}`;
+    document.getElementById('shop-kits').textContent = STATE.repairKits;
+    document.getElementById('btn-buy-kit').disabled = STATE.credits < 120;
+    document.getElementById('btn-use-kit').disabled = STATE.repairKits <= 0 || STATE.hull >= STATE.maxHull;
+
+    const tot = getCargoTotal();
+    document.getElementById('btn-sell-all').disabled = tot <= 0;
+    document.getElementById('btn-build-ring').disabled = tot <= 0 || STATE.forgePoints >= maxPts;
+    document.querySelectorAll('[data-sell]').forEach((b) => { b.disabled = STATE.cargo[Number(b.dataset.sell)] <= 0; });
+    document.querySelectorAll('[data-contrib]').forEach((b) => {
+      b.disabled = STATE.cargo[Number(b.dataset.contrib)] <= 0 || STATE.forgePoints >= maxPts;
+    });
+
+    document.getElementById('mega-segment-strip').innerHTML = Array.from({ length: CONFIG.world.starForgeSegments }, (_, i) =>
+      `<div style="height:14px; border-radius:2px; border:1px solid ${i < built ? '#FCA311' : 'rgba(229,229,229,0.22)'}; background:${i < built ? '#FCA311' : 'rgba(20,33,61,0.55)'};"></div>`
+    ).join('');
+
+    const upgBox = document.getElementById('drydock-upgrades');
+    upgBox.innerHTML = DRYDOCK_UPGRADES.map((u) => {
+      const lvl = STATE.upgrades[u.key] || 1;
+      const maxed = lvl >= 5;
+      const cost = getUpgradeCost(u.baseCost, lvl);
+      return `
+        <div class="upg-card">
+          <div class="upg-card-top"><span>${u.name}</span><span>LV ${lvl}/5</span></div>
+          <div class="upg-card-desc">${u.desc}</div>
+          <button class="btn-profile primary-prof" data-buy-upg="${u.key}" ${maxed || STATE.credits < cost ? 'disabled' : ''}>
+            ${maxed ? 'MAXED' : `UPGRADE (${cost} CR)`}
+          </button>
+        </div>
+      `;
+    }).join('');
+
+    upgBox.querySelectorAll('[data-buy-upg]').forEach((btn) => {
+      btn.addEventListener('mouseenter', () => audio.playTacticalClick(false));
+      btn.addEventListener('click', () => {
+        audio.unlock();
+        if (purchaseUpgrade(btn.dataset.buyUpg)) refreshDrydockUI();
+      });
+    });
+
+    document.getElementById('contract-list').innerHTML = STATE.contracts.map((c) => {
+      const pctC = Math.min(100, Math.round((c.progress / c.target) * 100));
+      return `
+        <div class="contract-card">
+          <div class="contract-head"><span>${c.title}</span><span style="color:var(--amber);">+${c.reward} CR</span></div>
+          <div class="contract-desc">${c.desc}</div>
+          <div class="stat-row" style="font-size:10px;"><span>PROGRESS</span><span>${c.progress} / ${c.target}</span></div>
+          <div class="bar-wrap" style="margin-bottom:0;"><div class="bar-fill" style="width:${pctC}%; background:var(--amber);"></div></div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function setDrydockTab(tab) {
+    const target = DRYDOCK_TABS.includes(tab) ? tab : 'refinery';
+    DRYDOCK_TABS.forEach((t) => {
+      document.getElementById(`tab-btn-${t}`).classList.toggle('active', t === target);
+      document.getElementById(`pane-${t}`).classList.toggle('hidden', t !== target);
+    });
+  }
+
+  function openDrydock(tab = 'refinery') {
+    if (STATE.drydockOpen) return;
+    STATE.drydockOpen = true;
+    STATE.playing = false;
+    STATE.miningActive = false;
+    advanceOnboardingStep(4);
+    setDrydockTab(tab);
+    refreshDrydockUI();
+    dom.overlayDrydock.classList.remove('hidden');
+    flight.exitSafePointerLock();
+  }
+
+  function closeDrydock() {
+    if (!STATE.drydockOpen) return;
+    STATE.drydockOpen = false;
+    STATE.dockAutoSuppressed = true;
+    dom.overlayDrydock.classList.add('hidden');
+    if (!STATE.paused && dom.overlayMenu.classList.contains('hidden')) {
+      STATE.playing = true;
+      renderOnboardingTip();
+      flight.requestSafePointerLock();
+    }
+  }
+
+  function openPauseMenu() {
+    if (STATE.paused) return;
+    STATE.paused = true;
+    STATE.playing = false;
+    STATE.miningActive = false;
+    document.getElementById('vol-master').value = Math.round(STATE.volumes.master * 100);
+    document.getElementById('vol-thrusters').value = Math.round(STATE.volumes.thrusters * 100);
+    document.getElementById('vol-sfx').value = Math.round(STATE.volumes.sfx * 100);
+    document.getElementById('vol-master-val').textContent = `${Math.round(STATE.volumes.master * 100)}%`;
+    document.getElementById('vol-thrusters-val').textContent = `${Math.round(STATE.volumes.thrusters * 100)}%`;
+    document.getElementById('vol-sfx-val').textContent = `${Math.round(STATE.volumes.sfx * 100)}%`;
+    dom.overlayPause.classList.remove('hidden');
+    flight.exitSafePointerLock();
+  }
+
+  function resumeFromPause() {
+    STATE.paused = false;
+    STATE.controlsOpen = false;
+    dom.overlayPause.classList.add('hidden');
+    dom.overlayControls.classList.add('hidden');
+    if (!STATE.drydockOpen && dom.overlayMenu.classList.contains('hidden')) {
+      STATE.playing = true;
+      renderOnboardingTip();
+      flight.requestSafePointerLock();
+    }
+  }
+
+  function launchFlight() {
+    audio.unlock();
+    audio.playTacticalClick(true);
+    STATE.callsign = sanitizeCallsign(dom.inputCallsign.value || STATE.callsign);
+    dom.inputCallsign.value = STATE.callsign;
+    persistProfiles();
+    recomputeProgression(false);
+
+    SCRATCH.launchStartPos.copy(camera.position);
+    SCRATCH.launchStartQuat.copy(camera.quaternion);
+    STATE.launching = true;
+    STATE.launchProgress = 0;
+    STATE.playing = false;
+    STATE.paused = false;
+    STATE.drydockOpen = false;
+    dom.overlayMenu.classList.add('hidden');
+    flight.requestSafePointerLock();
+  }
+
+  function returnToMainMenu() {
+    persistProfiles();
+    STATE.playing = false;
+    STATE.launching = false;
+    STATE.paused = false;
+    STATE.drydockOpen = false;
+    STATE.miningActive = false;
+    dom.hud.classList.add('hud-hidden');
+    dom.commsTipCard.classList.add('hidden');
+    dom.overlayPause.classList.add('hidden');
+    dom.overlayDrydock.classList.add('hidden');
+    dom.overlayControls.classList.add('hidden');
+    dom.overlayMenu.classList.remove('hidden');
+    refreshPilotUI();
+    flight.exitSafePointerLock();
+  }
+
+  function updateSonarList(list) {
+    if (!list) return;
+    dom.sonarContacts.innerHTML =
+      list.slice(0, 3).map((x) => `<div class="sonar-line"><span>${x.name.toUpperCase()}</span><span>${Math.round(x.d)}m</span></div>`).join('') ||
+      '<div class="sonar-line"><span>NO NODES IN RANGE</span><span>--</span></div>';
+    dom.sonarContacts.classList.add('active');
+  }
+
+  // HUD_NAVIGATION: 3D Holographic Radar Minimap & Directional Waypoints
+  const HUDNavigation = (() => {
+    const cacheWp = (elId, txtId) => {
+      const el = document.getElementById(elId);
+      return { el, arrow: el.querySelector('.wp-arrow'), txt: document.getElementById(txtId) };
+    };
+
+    const wpForge = cacheWp('waypoint-forge', 'wp-forge-txt');
+    const wpShip = cacheWp('waypoint-ship', 'wp-ship-txt');
+    const wpMinerals = [
+      { ...cacheWp('waypoint-ore-0', 'wp-ore-txt-0'), ast: null, distOnScan: 0 },
+      { ...cacheWp('waypoint-ore-1', 'wp-ore-txt-1'), ast: null, distOnScan: 0 },
+      { ...cacheWp('waypoint-ore-2', 'wp-ore-txt-2'), ast: null, distOnScan: 0 },
+      { ...cacheWp('waypoint-ore-3', 'wp-ore-txt-3'), ast: null, distOnScan: 0 }
+    ];
+
+    const invCamQuat = new THREE.Quaternion();
+    const invShipQuat = new THREE.Quaternion();
+    const sonarCandidates = [];
+    let lastScanHighlight = 0;
+    let lastRadarPx = 0;
+
+    function syncRadarCanvasSize() {
+      const wrap = dom.radarCanvas.parentElement;
+      if (!wrap) return;
+      const cssW = Math.max(88, wrap.clientWidth || 148);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetPx = Math.round(cssW * dpr);
+      if (Math.abs(targetPx - lastRadarPx) > 1) {
+        dom.radarCanvas.width = targetPx;
+        dom.radarCanvas.height = targetPx;
+        lastRadarPx = targetPx;
+      }
+    }
+
+    function refreshSonarClusterTargets() {
+      sonarCandidates.length = 0;
+      const maxRange = Math.max(STATE.scannerRange, 180);
+      for (let i = 0; i < asteroids.length; i++) {
+        const a = asteroids[i];
+        if (a.respawnTimer > 0 || a.ore <= 0) continue;
+        const d = shipGroup.position.distanceTo(a.position);
+        if (d <= maxRange) sonarCandidates.push({ a, d, tier: a.mineralType });
+      }
+      sonarCandidates.sort((u, v) => {
+        const uHigh = u.tier >= 1 ? u.tier + 10 : 0;
+        const vHigh = v.tier >= 1 ? v.tier + 10 : 0;
+        if (vHigh !== uHigh) return vHigh - uHigh;
+        return u.d - v.d;
+      });
+
+      let slotIdx = 0;
+      for (let i = 0; i < sonarCandidates.length && slotIdx < wpMinerals.length; i++) {
+        const cand = sonarCandidates[i];
+        let tooClose = false;
+        for (let j = 0; j < slotIdx; j++) {
+          if (wpMinerals[j].ast.position.distanceToSquared(cand.a.position) < 85 * 85) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+        const slot = wpMinerals[slotIdx++];
+        slot.ast = cand.a;
+        slot.distOnScan = cand.d;
+        const col = cand.tier === 2 ? '#FCA311' : (cand.tier === 1 ? '#6cc8ff' : '#E5E5E5');
+        slot.el.style.color = col;
+        const dia = slot.el.querySelector('.wp-diamond');
+        if (dia) dia.style.borderColor = col;
+      }
+      for (let i = slotIdx; i < wpMinerals.length; i++) {
+        wpMinerals[i].ast = null;
+        wpMinerals[i].el.style.opacity = '0';
+      }
+    }
+
+    function projectWaypoint(wp, worldPos, label, dist, hidden) {
+      if (hidden || !STATE.playing) {
+        wp.el.style.opacity = '0';
+        return;
+      }
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const padX = Math.max(58, vw * 0.045);
+      const padY = Math.max(36, vh * 0.05);
+
+      invCamQuat.copy(camera.quaternion).invert();
+      SCRATCH.navCamLocal.copy(worldPos).sub(camera.position).applyQuaternion(invCamQuat);
+      const isInFront = SCRATCH.navCamLocal.z < -0.5;
+
+      SCRATCH.wpProj.copy(worldPos).project(camera);
+      const sx = (SCRATCH.wpProj.x * 0.5 + 0.5) * vw;
+      const sy = (-SCRATCH.wpProj.y * 0.5 + 0.5) * vh;
+
+      const onScreen = isInFront && sx >= padX && sx <= vw - padX && sy >= padY && sy <= vh - padY;
+      if (onScreen) {
+        wp.el.classList.remove('offscreen');
+        wp.el.style.left = `${sx.toFixed(1)}px`;
+        wp.el.style.top = `${sy.toFixed(1)}px`;
+        wp.el.style.opacity = '0.92';
+      } else {
+        wp.el.classList.add('offscreen');
+        const cx = vw * 0.5;
+        const cy = vh * 0.5;
+        let dx = isInFront ? (sx - cx) : SCRATCH.navCamLocal.x;
+        let dy = isInFront ? (sy - cy) : -SCRATCH.navCamLocal.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.0001) { dx = 0; dy = 1; }
+        else { dx /= len; dy /= len; }
+
+        const halfW = cx - padX;
+        const halfH = cy - padY;
+        const tx = Math.abs(dx) > 0.0001 ? halfW / Math.abs(dx) : 1e6;
+        const ty = Math.abs(dy) > 0.0001 ? halfH / Math.abs(dy) : 1e6;
+        const t = Math.min(tx, ty);
+
+        wp.el.style.left = `${(cx + dx * t).toFixed(1)}px`;
+        wp.el.style.top = `${(cy + dy * t).toFixed(1)}px`;
+        wp.arrow.style.transform = `rotate(${(Math.atan2(dy, dx) * 180 / Math.PI).toFixed(1)}deg)`;
+        wp.el.style.opacity = '0.94';
+      }
+      wp.txt.textContent = `${label} • ${Math.round(dist)}m`;
+    }
+
+    function drawRadarTarget(ctx, cx, cy, maxR, radarRange, localX, localY, localZ, clampRim, dotColor, ringColor, stemColor, radiusPx, isDiamond) {
+      const planarDist = Math.hypot(localX, localZ);
+      let nx = localX / radarRange;
+      let nz = localZ / radarRange;
+      let clamped = false;
+      if (planarDist > radarRange) {
+        if (!clampRim) return;
+        const inv = 0.94 / (planarDist / radarRange);
+        nx *= inv;
+        nz *= inv;
+        clamped = true;
+      }
+      const ny = Math.max(-0.9, Math.min(0.9, localY / radarRange));
+      const px = cx + nx * maxR;
+      const baseY = cy + nz * maxR * 0.72;
+      const py = baseY - ny * maxR * 0.44;
+
+      if (Math.abs(py - baseY) > 1.2) {
+        ctx.strokeStyle = stemColor;
+        ctx.lineWidth = Math.max(1, maxR * 0.016);
+        ctx.beginPath();
+        ctx.moveTo(px, baseY);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+
+        ctx.fillStyle = stemColor;
+        ctx.fillRect(px - 1.4, baseY - 0.7, 2.8, 1.4);
+      }
+
+      if (ringColor) {
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = Math.max(1, maxR * 0.02);
+        ctx.beginPath();
+        ctx.arc(px, py, radiusPx * (clamped ? 1.55 : 1.75), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = dotColor;
+      if (isDiamond) {
+        ctx.beginPath();
+        ctx.moveTo(px, py - radiusPx * 1.45);
+        ctx.lineTo(px + radiusPx * 1.45, py);
+        ctx.lineTo(px, py + radiusPx * 1.45);
+        ctx.lineTo(px - radiusPx * 1.45, py);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(px, py, radiusPx, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function renderRadar() {
+      syncRadarCanvasSize();
+      const w = dom.radarCanvas.width;
+      const h = dom.radarCanvas.height;
+      const ctx = radarCtx;
+      const cx = w * 0.5;
+      const cy = h * 0.52;
+      const maxR = Math.min(w, h) * 0.44;
+      const radarRange = Math.max(STATE.scannerRange, 360);
+      if (dom.radarRangeLbl) dom.radarRangeLbl.textContent = `${Math.round(radarRange)}M`;
+
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.fillStyle = 'rgba(252, 163, 17, 0.08)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.ellipse(cx, cy, maxR, maxR * 0.72, 0, -Math.PI * 0.7, -Math.PI * 0.3);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#14213D';
+      ctx.lineWidth = Math.max(1, w * 0.008);
+      for (const f of [0.33, 0.66, 1.0]) {
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, maxR * f, maxR * f * 0.72, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = 'rgba(20, 33, 61, 0.9)';
+      ctx.lineWidth = Math.max(1, w * 0.006);
+      ctx.beginPath();
+      ctx.moveTo(cx - maxR, cy);
+      ctx.lineTo(cx + maxR, cy);
+      ctx.moveTo(cx, cy - maxR * 0.72);
+      ctx.lineTo(cx, cy + maxR * 0.72);
+      ctx.stroke();
+
+      if (STATE.sonarRadius >= 0) {
+        const rf = Math.min(1, STATE.sonarRadius / radarRange);
+        ctx.strokeStyle = `rgba(252, 163, 17, ${(0.75 * (1 - rf)).toFixed(2)})`;
+        ctx.lineWidth = Math.max(1.2, w * 0.012);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, maxR * rf, maxR * rf * 0.72, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      invShipQuat.copy(shipGroup.quaternion).invert();
+      const scanActive = STATE.scanHighlight > 0.01;
+      const unitPx = Math.max(1.6, w * 0.013);
+
+      for (let i = 0; i < asteroids.length; i++) {
+        const a = asteroids[i];
+        if (a.respawnTimer > 0) continue;
+        SCRATCH.radarLocal.subVectors(a.position, shipGroup.position);
+        if (SCRATCH.radarLocal.lengthSq() > radarRange * radarRange) continue;
+        SCRATCH.radarLocal.applyQuaternion(invShipQuat);
+
+        const isRich = a.mineralType >= 1;
+        const sonarRevealed = scanActive && (STATE.sonarRadius < 0 || a.position.distanceTo(shipGroup.position) <= STATE.sonarRadius);
+        if (sonarRevealed && isRich) {
+          const col = a.mineralType === 2 ? '#FCA311' : '#6cc8ff';
+          drawRadarTarget(
+            ctx, cx, cy, maxR, radarRange,
+            SCRATCH.radarLocal.x, SCRATCH.radarLocal.y, SCRATCH.radarLocal.z,
+            false, col, 'rgba(252,163,17,0.42)', 'rgba(229,229,229,0.45)', unitPx * 1.15, false
+          );
+        } else {
+          const dotCol = a.mineralType === 2 ? 'rgba(252,163,17,0.68)' : 'rgba(229,229,229,0.45)';
+          drawRadarTarget(
+            ctx, cx, cy, maxR, radarRange,
+            SCRATCH.radarLocal.x, SCRATCH.radarLocal.y, SCRATCH.radarLocal.z,
+            false, dotCol, null, 'rgba(127,168,255,0.28)', unitPx * 0.75, false
+          );
+        }
+      }
+
+      SCRATCH.radarLocal.subVectors(CONFIG.world.megashipPos, shipGroup.position).applyQuaternion(invShipQuat);
+      drawRadarTarget(
+        ctx, cx, cy, maxR, radarRange,
+        SCRATCH.radarLocal.x, SCRATCH.radarLocal.y, SCRATCH.radarLocal.z,
+        true, '#E5E5E5', null, 'rgba(229,229,229,0.55)', unitPx * 1.25, true
+      );
+
+      SCRATCH.radarLocal.subVectors(CONFIG.world.starForgePos, shipGroup.position).applyQuaternion(invShipQuat);
+      drawRadarTarget(
+        ctx, cx, cy, maxR, radarRange,
+        SCRATCH.radarLocal.x, SCRATCH.radarLocal.y, SCRATCH.radarLocal.z,
+        true, '#FCA311', 'rgba(252,163,17,0.6)', 'rgba(252,163,17,0.72)', unitPx * 1.45, true
+      );
+
+      const chev = Math.max(4.5, w * 0.036);
+      ctx.fillStyle = '#FCA311';
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = Math.max(1, w * 0.008);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - chev * 1.15);
+      ctx.lineTo(cx + chev * 0.85, cy + chev * 0.9);
+      ctx.lineTo(cx, cy + chev * 0.35);
+      ctx.lineTo(cx - chev * 0.85, cy + chev * 0.9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    function update(dForge, inShip) {
+      if (STATE.scanHighlight > lastScanHighlight + 0.05) {
+        refreshSonarClusterTargets();
+      }
+      lastScanHighlight = STATE.scanHighlight;
+
+      if (STATE.playing) renderRadar();
+
+      projectWaypoint(wpForge, CONFIG.world.starForgePos, 'STAR-FORGE', dForge, dForge < 46);
+      const dShip = shipGroup.position.distanceTo(CONFIG.world.megashipPos);
+      projectWaypoint(wpShip, CONFIG.world.megashipPos, 'TITAN-IX', dShip, inShip || dShip < 90);
+
+      const showMinerals = STATE.playing && STATE.scanHighlight > 0.01;
+      for (let i = 0; i < wpMinerals.length; i++) {
+        const slot = wpMinerals[i];
+        if (!showMinerals || !slot.ast || slot.ast.respawnTimer > 0 || slot.ast.ore <= 0) {
+          slot.el.style.opacity = '0';
+          continue;
+        }
+        const dAst = shipGroup.position.distanceTo(slot.ast.position);
+        const wavePassed = STATE.sonarRadius < 0 || dAst <= STATE.sonarRadius;
+        const mName = slot.ast.mineralType === 2 ? 'AETHER' : (slot.ast.mineralType === 1 ? 'HELIUM-3' : 'TITANIUM');
+        projectWaypoint(slot, slot.ast.position, mName, dAst, !wavePassed || dAst < 16);
+      }
+    }
+
+    return { update, syncRadarCanvasSize };
+  })();
+
+  function updateFrame(dt, { curSpd, isBoosting, bestAst, bestDist, dForge, inShip }) {
+    dom.boostVignette.style.opacity = isBoosting ? '0.95' : '0';
+    if (STATE.scanHighlight <= 0) dom.sonarContacts.classList.remove('active');
+
+    document.getElementById('val-speed').textContent = `${curSpd.toFixed(1)} m/s`;
+    document.getElementById('val-pos').textContent = `${Math.round(shipGroup.position.x)}, ${Math.round(shipGroup.position.y)}, ${Math.round(shipGroup.position.z)}`;
+    document.getElementById('val-hull').textContent = `${Math.round(STATE.hull)} / ${STATE.maxHull}`;
+    document.getElementById('bar-hull').style.width = `${(STATE.hull / STATE.maxHull) * 100}%`;
+    const ePct = (STATE.energy / STATE.maxEnergy) * 100;
+    document.getElementById('val-energy').textContent = `${Math.round(ePct)}%`;
+    document.getElementById('bar-energy').style.width = `${ePct}%`;
+    document.getElementById('val-boost').textContent = isBoosting ? 'BOOST' : 'CRUISE';
+    document.getElementById('hud-fps').textContent = `${STATE.fps} FPS (${STATE.avgFrameMs.toFixed(0)}ms)`;
+    document.getElementById('val-zone').textContent = dForge < 46 ? 'STAR-FORGE' : (inShip ? 'DERELICT HULL' : 'OPEN SPACE');
+
+    if (bestAst) {
+      document.getElementById('target-name').textContent = `${MINERAL_TYPES[bestAst.mineralType].name.toUpperCase()} VEIN`;
+      document.getElementById('target-dist').textContent = `${Math.round(bestDist)} m`;
+      document.getElementById('target-sub').textContent = `Purity: ${Math.max(0, Math.round((bestAst.ore / bestAst.maxOre) * 100))}% • Hold [F] or LMB`;
+    } else {
+      document.getElementById('target-name').textContent = dForge < 110 ? 'STAR-FORGE ORBITAL RING' : 'NO LOCK';
+      document.getElementById('target-dist').textContent = dForge < 110 ? `${Math.round(dForge)} m` : '-- m';
+      document.getElementById('target-sub').textContent = 'Hold [F] or LMB to mine • [TAB] Sonar Scan';
+    }
+
+    if (curSpd > 1.2) {
+      SCRATCH.invQuat.copy(shipGroup.quaternion).invert();
+      SCRATCH.velLocal.copy(STATE.velocity).applyQuaternion(SCRATCH.invQuat);
+      const pg = document.getElementById('prograde-marker');
+      if (SCRATCH.velLocal.z < -0.5) {
+        const px = (SCRATCH.velLocal.x / -SCRATCH.velLocal.z) * 180;
+        const py = (-SCRATCH.velLocal.y / -SCRATCH.velLocal.z) * 180;
+        pg.style.opacity = '0.88';
+        pg.style.transform = `translate(calc(-50% + ${Math.max(-150, Math.min(150, px))}px), calc(-50% + ${Math.max(-110, Math.min(110, py))}px))`;
+      } else pg.style.opacity = '0.2';
+    } else {
+      document.getElementById('prograde-marker').style.opacity = '0';
+    }
+
+    document.getElementById('roll-ring').style.transform = `translate(-50%, -50%) rotate(${(-STATE.angVel.z * 14).toFixed(1)}deg)`;
+    HUDNavigation.update(dForge, inShip);
+
+    if (STATE.damageFlash > 0) {
+      STATE.damageFlash = Math.max(0, STATE.damageFlash - dt * 2.2);
+      dom.damageFlash.style.opacity = String(STATE.damageFlash);
+    }
+    if (toastTimer > 0) {
+      toastTimer -= dt;
+      if (toastTimer <= 0) dom.toast.style.opacity = '0';
+    }
+  }
+
+  // Subscribe to event-driven state notifications
+  const unsubscribe = subscribeState((type, payload) => {
+    if (type === 'progression') {
+      world.syncProgressionVisuals();
+      syncShipClassUI();
+      updateHudCargoAndForge();
+    } else if (type === 'segmentBuilt') {
+      audio.playMegastructureSwell();
+    } else if (type === 'forgeContribution') {
+      world.spawnForgeSparks(payload.typeIndex, payload.all ? 22 : 18);
+      if (payload.all) audio.playMegastructureSwell();
+    } else if (type === 'contractComplete') {
+      audio.playContractChime();
+    } else if (type === 'purchase') {
+      audio.playTacticalClick(true);
+    } else if (type === 'toast') {
+      showToast(payload.message);
+    } else if (type === 'onboarding') {
+      renderOnboardingTip();
+    } else if (type === 'hudUpdate') {
+      updateHudCargoAndForge();
+      if (STATE.drydockOpen) refreshDrydockUI();
+    } else if (type === 'qualityChanged') {
+      syncQualityUI(payload.label);
+    } else if (type === 'profileLoaded') {
+      audio.syncVolumes();
+      syncAudioButtons();
+      if (payload.quality) world.applyQualityPreset(payload.quality);
+      refreshPilotUI();
+    } else if (type === 'profileCreated') {
+      refreshPilotUI();
+    }
+  });
+
+  // Bind DOM event listeners
+  dom.inputCallsign.value = STATE.callsign;
+  dom.inputCallsign.addEventListener('input', refreshPilotUI);
+  dom.btnNewPilot.addEventListener('click', () => {
+    audio.unlock();
+    const raw = dom.inputCallsign.value.trim();
+    const profiles = getPilotProfiles();
+    const cs = createNewPilotProfile(raw ? sanitizeCallsign(raw) : `PILOT-${String(Object.keys(profiles).length + 1).padStart(2, '0')}`);
+    dom.inputCallsign.value = cs;
+  });
+  dom.btnContinue.addEventListener('click', () => {
+    audio.unlock();
+    if (loadPilotProfile(dom.inputCallsign.value || STATE.callsign)) {
+      dom.inputCallsign.value = STATE.callsign;
+      launchFlight();
+    }
+  });
+  dom.btnResetSave.addEventListener('click', () => {
+    audio.unlock();
+    resetPilotProfile(dom.inputCallsign.value || STATE.callsign);
+    dom.inputCallsign.value = STATE.callsign;
+  });
+
+  document.querySelectorAll('#ship-selector .ship-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      audio.unlock();
+      const k = card.dataset.ship;
+      if (!SHIP_CLASSES[k]) return;
+      STATE.shipClass = k;
+      recomputeProgression(false);
+      STATE.hull = STATE.maxHull;
+      persistProfiles();
+    });
+  });
+  dom.btnLaunch.addEventListener('click', launchFlight);
+
+  document.getElementById('btn-tip-next').addEventListener('click', () => {
+    audio.unlock();
+    advanceOnboardingStep(null);
+  });
+  document.getElementById('btn-tip-skip').addEventListener('click', () => {
+    audio.unlock();
+    skipOnboarding();
+  });
+
+  DRYDOCK_TABS.forEach((t) => {
+    document.getElementById(`tab-btn-${t}`).addEventListener('click', () => {
+      audio.playTacticalClick(false);
+      setDrydockTab(t);
+    });
+  });
+  document.getElementById('btn-close-drydock').addEventListener('click', closeDrydock);
+
+  document.querySelectorAll('[data-sell]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      audio.unlock();
+      sellMineral(Number(btn.dataset.sell));
+    });
+  });
+  document.getElementById('btn-sell-all').addEventListener('click', () => {
+    audio.unlock();
+    sellAllMinerals();
+  });
+  document.querySelectorAll('[data-contrib]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      audio.unlock();
+      contributeMineral(Number(btn.dataset.contrib));
+    });
+  });
+  document.getElementById('btn-build-ring').addEventListener('click', () => {
+    audio.unlock();
+    contributeAllMinerals();
+  });
+  document.getElementById('btn-buy-kit').addEventListener('click', () => {
+    audio.unlock();
+    purchaseRepairKit();
+  });
+  document.getElementById('btn-use-kit').addEventListener('click', () => {
+    audio.unlock();
+    useRepairKit();
+  });
+
+  document.querySelectorAll('#trail-color-selector .trail-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      audio.unlock();
+      setThrusterTrail(btn.dataset.trail);
+    });
+  });
+
+  document.getElementById('btn-rotate-contracts').addEventListener('click', () => {
+    audio.playTacticalClick(false);
+    rotateContracts();
+  });
+
+  document.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('mouseenter', () => audio.playTacticalClick(false));
+  });
+
+  document.getElementById('btn-hud-audio').addEventListener('click', toggleAudioMute);
+  document.getElementById('btn-menu-audio').addEventListener('click', toggleAudioMute);
+
+  for (const [id, key] of [['vol-master', 'master'], ['vol-thrusters', 'thrusters'], ['vol-sfx', 'sfx']]) {
+    document.getElementById(id).addEventListener('input', (e) => {
+      STATE.volumes[key] = Number(e.target.value) / 100;
+      document.getElementById(`${id}-val`).textContent = `${e.target.value}%`;
+      audio.syncVolumes();
+      persistProfiles();
+    });
+  }
+
+  document.getElementById('btn-menu').addEventListener('click', openPauseMenu);
+  document.getElementById('btn-pause-resume').addEventListener('click', resumeFromPause);
+  document.getElementById('btn-pause-controls').addEventListener('click', () => {
+    STATE.controlsOpen = true;
+    dom.overlayControls.classList.remove('hidden');
+  });
+  document.getElementById('btn-close-controls').addEventListener('click', () => {
+    STATE.controlsOpen = false;
+    dom.overlayControls.classList.add('hidden');
+  });
+  document.getElementById('btn-pause-mainmenu').addEventListener('click', returnToMainMenu);
+
+  document.getElementById('btn-hud-qual').addEventListener('click', () => {
+    const order = ['high', 'medium', 'low'];
+    STATE.autoQuality = false;
+    world.applyQualityPreset(order[(order.indexOf(STATE.quality) + 1) % order.length]);
+    persistProfiles();
+  });
+  document.querySelectorAll('#quality-selector .seg-btn, #pause-quality-selector .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      STATE.autoQuality = false;
+      world.applyQualityPreset(btn.dataset.q);
+      persistProfiles();
+    });
+  });
+
+  function isCallsignFocused() {
+    return document.activeElement === dom.inputCallsign;
+  }
+
+  function blurCallsign() {
+    dom.inputCallsign.blur();
+  }
+
+  function handleEscape() {
+    if (STATE.controlsOpen) {
+      STATE.controlsOpen = false;
+      dom.overlayControls.classList.add('hidden');
+    } else if (STATE.drydockOpen) {
+      closeDrydock();
+    } else if (STATE.paused) {
+      resumeFromPause();
+    } else if (STATE.playing) {
+      openPauseMenu();
+    }
+  }
+
+  function showHud() {
+    dom.hud.classList.remove('hud-hidden');
+  }
+
+  function onLaunchComplete(cls) {
+    dom.hud.classList.remove('hud-hidden');
+    renderOnboardingTip();
+    showToast(`${STATE.callsign} // ${cls.name.toUpperCase()} ENGAGED`);
+  }
+
+  function dispose() {
+    unsubscribe();
+  }
+
+  return {
+    showToast,
+    syncAudioButtons,
+    toggleAudioMute,
+    syncQualityUI,
+    syncShipClassUI,
+    updateHudCargoAndForge,
+    refreshPilotUI,
+    renderOnboardingTip,
+    refreshDrydockUI,
+    openDrydock,
+    closeDrydock,
+    openPauseMenu,
+    resumeFromPause,
+    updateSonarList,
+    updateFrame,
+    isCallsignFocused,
+    blurCallsign,
+    handleEscape,
+    showHud,
+    onLaunchComplete,
+    dispose
+  };
+}

@@ -1,0 +1,552 @@
+import * as THREE from 'three';
+
+export const CONFIG = {
+  storage: {
+    saveKey: 'astrolith_save_v1',
+    legacyProfilesKey: 'astrolith_pilot_profiles_v1',
+    legacyActivePilotKey: 'astrolith_active_callsign_v1'
+  },
+  world: {
+    asteroidCount: 420,
+    asteroidVariants: 4,
+    dustMax: 4800,
+    dustBoxSize: 205,
+    nebulaCloudMax: 54,
+    godRayMax: 14,
+    fogDensity: 0.00185,
+    blueGiantDir: new THREE.Vector3(0.24, 0.28, -0.93).normalize(),
+    blueGiantDistance: 1200,
+    starForgePos: new THREE.Vector3(30, 4, -108),
+    starForgeRadius: 40,
+    starForgeSegments: 12,
+    pointsPerSegment: 10,
+    megashipPos: new THREE.Vector3(-48, 18, -305),
+    megashipHalfLen: 220
+  },
+  physics: {
+    shipRadius: 2.6,
+    linearDrag: 1.55,
+    angularDrag: 7.4,
+    mouseSensitivity: 0.0023,
+    baseFov: 70,
+    boostFov: 88
+  },
+  qualityPresets: {
+    high:   { maxDpr: 2.0, dust: 4800, clouds: 54, rays: 14, octaves: 4, bloom: true,  bloomStrength: 0.40, shadows: true,  label: 'HIGH' },
+    medium: { maxDpr: 1.5, dust: 2800, clouds: 34, rays: 9,  octaves: 3, bloom: true,  bloomStrength: 0.26, shadows: false, label: 'MED' },
+    low:    { maxDpr: 1.0, dust: 1200, clouds: 16, rays: 5,  octaves: 2, bloom: false, bloomStrength: 0.0,  shadows: false, label: 'LOW' }
+  },
+  adaptiveScaler: {
+    frameBudgetMs: 22.0,
+    overBudgetThreshold: 24,
+    checkIntervalMs: 800,
+    graceMs: 3200
+  }
+};
+
+export const SHIP_CLASSES = {
+  vanguard: { name: 'Vanguard Scout',      short: 'VANGUARD', baseSpeed: 45, boostSpeed: 84, accel: 52, drag: 1.48, rollAccel: 5.4, baseCargo: 120, baseHull: 100, armorMult: 0.95, scannerBonus: 55, laserMult: 1.0,  boostDrain: 17, accentHex: 0x00F5D4 },
+  titan:    { name: 'Titan Hauler',        short: 'TITAN',    baseSpeed: 28, boostSpeed: 56, accel: 34, drag: 1.72, rollAccel: 4.2, baseCargo: 350, baseHull: 220, armorMult: 0.62, scannerBonus: 0,  laserMult: 1.35, boostDrain: 19, accentHex: 0xFCA311 },
+  specter:  { name: 'Specter Interceptor', short: 'SPECTER',  baseSpeed: 52, boostSpeed: 98, accel: 64, drag: 1.32, rollAccel: 6.8, baseCargo: 80,  baseHull: 130, armorMult: 1.05, scannerBonus: 20, laserMult: 1.05, boostDrain: 12, accentHex: 0xFFFFFF }
+};
+
+export const MINERAL_TYPES = [
+  { name: 'Titanium',        color: new THREE.Color(0xe5e5e5), forgeWeight: 1.0, creditValue: 15 },
+  { name: 'Helium-3',        color: new THREE.Color(0xfca311), forgeWeight: 1.5, creditValue: 45 },
+  { name: 'Aether Crystals', color: new THREE.Color(0x00f5d4), forgeWeight: 2.5, creditValue: 140 }
+];
+
+export const TRAIL_COLORS = {
+  amber:   { name: 'AMBER',   hex: 0xfca311, vig: 'rgba(252, 163, 17, 0.18)' },
+  cyan:    { name: 'CYAN',    hex: 0x00f5d4, vig: 'rgba(0, 245, 212, 0.20)' },
+  crimson: { name: 'CRIMSON', hex: 0xff2a54, vig: 'rgba(255, 42, 84, 0.22)' }
+};
+
+export const DRYDOCK_UPGRADES = [
+  { key: 'thrust', name: 'Plasma Thrusters',    desc: '+16% Speed & Overdrive/tier', baseCost: 250, mult: 1.85 },
+  { key: 'laser',  name: 'Thermal Mining Beam', desc: '+28% Extraction Speed/tier',  baseCost: 300, mult: 1.85 },
+  { key: 'cargo',  name: 'Expanded Cargo Bay',  desc: '+40 Cargo Capacity/tier',     baseCost: 200, mult: 1.85 },
+  { key: 'sonar',  name: 'Long-Range Sonar',    desc: '+75m Sonar Range/tier',       baseCost: 220, mult: 1.85 },
+  { key: 'hull',   name: 'Reinforced Hull',     desc: '+45 Max Hull & Armor/tier',   baseCost: 280, mult: 1.85 }
+];
+
+export const CONTRACT_TEMPLATES = [
+  { id: 'c_ti',    kind: 'mine',    mineral: 0,  target: 6, reward: 190, title: 'TITANIUM QUOTA',     desc: 'Mine 6 Titanium chunks.' },
+  { id: 'c_he',    kind: 'mine',    mineral: 1,  target: 5, reward: 240, title: 'HELIUM-3 HARVEST',   desc: 'Collect 5 Helium-3 chunks.' },
+  { id: 'c_ae',    kind: 'mine',    mineral: 2,  target: 4, reward: 320, title: 'AETHER EXTRACTION',  desc: 'Harvest 4 Aether Crystals.' },
+  { id: 'c_scan',  kind: 'sonar',   mineral: -1, target: 2, reward: 160, title: 'SECTOR LIDAR SWEEP', desc: 'Deploy 2 Tab Sonar waves.' },
+  { id: 'c_wreck', kind: 'wreck',   mineral: -1, target: 1, reward: 280, title: 'TITAN-IX INCURSION', desc: 'Fly inside the Derelict Megaship.' },
+  { id: 'c_forge', kind: 'segment', mineral: -1, target: 1, reward: 350, title: 'ORBITAL EXPANSION',  desc: 'Build 1 Star-Forge Ring segment.' }
+];
+
+export const ONBOARDING_TIPS = [
+  { title: '6-DOF FLIGHT & OVERDRIVE', body: 'Use WASD to thrust, SPACE/CTRL for vertical strafe, and SHIFT for Overdrive Boost.' },
+  { title: 'MOUSE & Q/E ATTITUDE',     body: 'Move the MOUSE to pitch & yaw smoothly, and use Q / E to roll around your axis.' },
+  { title: 'TAB SONAR SCANNER',        body: 'Press TAB to emit a 3D sonar pulse with stereo echo and highlight glowing ore veins.' },
+  { title: 'F-KEY MINING LASER',       body: 'Aim at glowing mineral veins and hold F (or LMB) to carve ore chunks into your tractor beam.' },
+  { title: 'B-KEY STAR-FORGE DOCKING', body: 'Fly into the central Star-Forge Ring or press B to open the Orbital Shop & Drydock.' }
+];
+
+export function sanitizeCallsign(raw) {
+  return (raw || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 18) || 'CMDR-ASTRA';
+}
+
+export function defaultUpgrades() {
+  return { thrust: 1, laser: 1, cargo: 1, sonar: 1, hull: 1 };
+}
+
+export function getUpgradeCost(baseCost, level) {
+  return Math.round(baseCost * Math.pow(1.85, level - 1));
+}
+
+export function generateContracts(offset = 0) {
+  const pool = [...CONTRACT_TEMPLATES];
+  const out = [];
+  for (let i = 0; i < 3; i++) {
+    const idx = (Math.floor(Math.random() * pool.length) + offset) % pool.length;
+    out.push({ ...pool.splice(idx, 1)[0], progress: 0 });
+  }
+  return out;
+}
+
+const isTouchDevice =
+  typeof window !== 'undefined' &&
+  (('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || window.matchMedia('(pointer: coarse)').matches);
+
+// Load unified save object from 'astrolith_save_v1' (migrating legacy keys if present)
+let saveStore = { activePilot: 'CMDR-ASTRA', profiles: {} };
+try {
+  const rawSave = localStorage.getItem(CONFIG.storage.saveKey);
+  if (rawSave) {
+    const parsed = JSON.parse(rawSave);
+    if (parsed && typeof parsed === 'object') {
+      saveStore.profiles = parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {};
+      saveStore.activePilot = sanitizeCallsign(parsed.activePilot || Object.keys(saveStore.profiles)[0] || 'CMDR-ASTRA');
+    }
+  } else {
+    const legacyProfs = localStorage.getItem(CONFIG.storage.legacyProfilesKey);
+    const legacyActive = localStorage.getItem(CONFIG.storage.legacyActivePilotKey);
+    if (legacyProfs) saveStore.profiles = JSON.parse(legacyProfs) || {};
+    if (legacyActive) saveStore.activePilot = sanitizeCallsign(legacyActive);
+    else if (Object.keys(saveStore.profiles).length > 0) saveStore.activePilot = Object.keys(saveStore.profiles)[0];
+  }
+} catch {}
+
+const initProf = saveStore.profiles[saveStore.activePilot] || null;
+
+export const STATE = {
+  playing: false,
+  launching: false,
+  paused: false,
+  drydockOpen: false,
+  controlsOpen: false,
+  touchMode: isTouchDevice,
+  launchProgress: 0,
+  callsign: saveStore.activePilot,
+  shipClass: (initProf?.shipClass && SHIP_CLASSES[initProf.shipClass]) ? initProf.shipClass : 'vanguard',
+  floodLightOn: true,
+  hull: 100,
+  maxHull: 100,
+  energy: 100,
+  maxEnergy: 100,
+  energyRegen: 18,
+  cargo: initProf?.cargo ? [...initProf.cargo] : [0, 0, 0],
+  deposited: initProf?.deposited ? [...initProf.deposited] : [0, 0, 0],
+  credits: typeof initProf?.credits === 'number' ? initProf.credits : 0,
+  upgrades: initProf?.upgrades ? { ...defaultUpgrades(), ...initProf.upgrades } : defaultUpgrades(),
+  repairKits: typeof initProf?.repairKits === 'number' ? initProf.repairKits : 1,
+  thrusterTrail: (initProf?.thrusterTrail && TRAIL_COLORS[initProf.thrusterTrail]) ? initProf.thrusterTrail : 'amber',
+  tourCompleted: Boolean(initProf?.tourCompleted),
+  tourStep: typeof initProf?.tourStep === 'number' ? initProf.tourStep : 0,
+  contracts: Array.isArray(initProf?.contracts) && initProf.contracts.length === 3
+    ? initProf.contracts.map((c) => ({ ...c }))
+    : generateContracts(0),
+  volumes: initProf?.volumes
+    ? { master: 0.8, thrusters: 0.75, sfx: 0.85, ...initProf.volumes }
+    : { master: 0.8, thrusters: 0.75, sfx: 0.85 },
+  audioEnabled: initProf && typeof initProf.audioEnabled === 'boolean' ? initProf.audioEnabled : true,
+  forgePoints: typeof initProf?.forgePoints === 'number' ? initProf.forgePoints : 0,
+  constructedSegments: 0,
+  autoQuality: true,
+  quality: initProf?.quality || 'high',
+  appliedDpr: 1,
+  avgFrameMs: 16.6,
+  fps: 60,
+  overBudgetCount: 0,
+  lastScalerEval: performance.now(),
+  bootTime: performance.now(),
+  thrustLevel: 1,
+  scannerLevel: 1,
+  shieldLevel: 1,
+  cargoCapacity: 120,
+  scannerRange: 315,
+  velocity: new THREE.Vector3(),
+  angVel: new THREE.Vector3(),
+  keys: Object.create(null),
+  mouseDeltaX: 0,
+  mouseDeltaY: 0,
+  draggingLook: false,
+  miningActive: false,
+  sonarRadius: -9999,
+  sonarCooldown: 0,
+  scanHighlight: 0,
+  dockAutoSuppressed: false,
+  thrustAccumTime: 0,
+  damageFlash: 0,
+  shake: 0,
+  touch: { surge: 0, strafe: 0, yaw: 0, pitch: 0, vertical: 0, roll: 0, boost: false, mine: false }
+};
+
+export const SCRATCH = {
+  fwd: new THREE.Vector3(),
+  right: new THREE.Vector3(),
+  up: new THREE.Vector3(),
+  thrust: new THREE.Vector3(),
+  qPitch: new THREE.Quaternion(),
+  qYaw: new THREE.Quaternion(),
+  qRoll: new THREE.Quaternion(),
+  rotQuat: new THREE.Quaternion(),
+  invQuat: new THREE.Quaternion(),
+  velLocal: new THREE.Vector3(),
+  axisX: new THREE.Vector3(1, 0, 0),
+  axisY: new THREE.Vector3(0, 1, 0),
+  axisZ: new THREE.Vector3(0, 0, 1),
+  mat4: new THREE.Matrix4(),
+  invShipMat: new THREE.Matrix4(),
+  menuLookMat: new THREE.Matrix4(),
+  menuCamWorld: new THREE.Vector3(),
+  menuCamQuat: new THREE.Quaternion(),
+  launchStartPos: new THREE.Vector3(),
+  launchStartQuat: new THREE.Quaternion(),
+  zeroVec: new THREE.Vector3(0, 0, 0),
+  idQuat: new THREE.Quaternion(),
+  scaleVec: new THREE.Vector3(),
+  toCenter: new THREE.Vector3(),
+  rayOrigin: new THREE.Vector3(),
+  rayDir: new THREE.Vector3(),
+  hitPoint: new THREE.Vector3(),
+  emitterWorld: new THREE.Vector3(),
+  tractorOrigin: new THREE.Vector3(),
+  localShip: new THREE.Vector3(),
+  localNormal: new THREE.Vector3(),
+  worldNormal: new THREE.Vector3(),
+  wpProj: new THREE.Vector3(),
+  radarLocal: new THREE.Vector3(),
+  navCamLocal: new THREE.Vector3(),
+  dummy: new THREE.Object3D()
+};
+
+// Event-driven listener registry
+const listeners = new Set();
+
+export function subscribeState(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function emitStateChange(type, payload = {}) {
+  for (const fn of listeners) {
+    try { fn(type, payload, STATE); } catch {}
+  }
+}
+
+export function getPilotProfiles() {
+  return saveStore.profiles;
+}
+
+export function getCargoTotal() {
+  return STATE.cargo[0] + STATE.cargo[1] + STATE.cargo[2];
+}
+
+export function getMaxForgePoints() {
+  return CONFIG.world.starForgeSegments * CONFIG.world.pointsPerSegment;
+}
+
+export function getConstructedSegments() {
+  const maxPts = getMaxForgePoints();
+  return Math.floor(Math.min(maxPts, STATE.forgePoints) / CONFIG.world.pointsPerSegment);
+}
+
+export function getStarForgeProgressPct() {
+  const maxPts = getMaxForgePoints();
+  return Math.min(100, Math.round((STATE.forgePoints / maxPts) * 100));
+}
+
+export function persistProfiles() {
+  try {
+    const cs = sanitizeCallsign(STATE.callsign);
+    STATE.callsign = cs;
+    saveStore.activePilot = cs;
+    saveStore.profiles[cs] = {
+      callsign: cs,
+      shipClass: STATE.shipClass,
+      forgePoints: STATE.forgePoints,
+      deposited: [...STATE.deposited],
+      cargo: [...STATE.cargo],
+      credits: STATE.credits,
+      upgrades: { ...STATE.upgrades },
+      repairKits: STATE.repairKits,
+      thrusterTrail: STATE.thrusterTrail,
+      tourCompleted: STATE.tourCompleted,
+      tourStep: STATE.tourStep,
+      contracts: STATE.contracts.map((c) => ({ ...c })),
+      volumes: { ...STATE.volumes },
+      audioEnabled: STATE.audioEnabled,
+      quality: STATE.quality,
+      updatedAt: Date.now()
+    };
+    localStorage.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore));
+  } catch {}
+}
+
+export function recomputeProgression(announce = false) {
+  const prevBuilt = STATE.constructedSegments;
+  const constructed = getConstructedSegments();
+  const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
+  const u = STATE.upgrades;
+
+  STATE.constructedSegments = constructed;
+  STATE.thrustLevel = u.thrust + Math.floor(constructed / 2);
+  STATE.scannerLevel = u.sonar + Math.floor((constructed + 1) / 2);
+  STATE.shieldLevel = u.hull + Math.floor(constructed / 3);
+  STATE.maxHull = cls.baseHull + (u.hull - 1) * 45 + Math.floor(constructed / 3) * 35;
+  STATE.hull = Math.min(STATE.maxHull, STATE.hull);
+  STATE.cargoCapacity = cls.baseCargo + (u.cargo - 1) * 40 + constructed * 6;
+  STATE.scannerRange = 260 + cls.scannerBonus + (u.sonar - 1) * 75 + Math.floor((constructed + 1) / 2) * 40;
+  STATE.maxEnergy = 100 + constructed * 12 + (u.thrust - 1) * 10;
+  STATE.energyRegen = 18 + constructed * 2.5 + (u.laser - 1) * 2;
+
+  emitStateChange('progression', { constructed, prevBuilt, announce });
+
+  if (announce && constructed > prevBuilt) {
+    STATE.hull = STATE.maxHull;
+    advanceContract('segment', 1);
+    emitStateChange('segmentBuilt', { constructed, total: CONFIG.world.starForgeSegments });
+    emitStateChange('toast', {
+      message: constructed >= CONFIG.world.starForgeSegments
+        ? 'STAR-FORGE RING 100% OPERATIONAL!'
+        : `STAR-FORGE RING SEGMENT ${constructed}/${CONFIG.world.starForgeSegments} CONSTRUCTED!`
+    });
+  }
+  emitStateChange('hudUpdate');
+}
+
+export function advanceContract(kind, amount = 1, mineral = -1) {
+  let changed = false;
+  for (let i = 0; i < STATE.contracts.length; i++) {
+    const c = STATE.contracts[i];
+    if (c.kind !== kind || (kind === 'mine' && c.mineral !== mineral)) continue;
+    c.progress = Math.min(c.target, c.progress + amount);
+    changed = true;
+    if (c.progress >= c.target) {
+      STATE.credits += c.reward;
+      emitStateChange('contractComplete', { title: c.title, reward: c.reward });
+      emitStateChange('toast', { message: `CONTRACT COMPLETE: ${c.title} (+${c.reward} CR)` });
+      const used = new Set(STATE.contracts.map((x) => x.id));
+      const pool = CONTRACT_TEMPLATES.filter((t) => !used.has(t.id));
+      const tpl = pool.length ? pool[Math.floor(Math.random() * pool.length)] : CONTRACT_TEMPLATES[0];
+      STATE.contracts[i] = { ...tpl, progress: 0 };
+    }
+  }
+  if (changed) {
+    persistProfiles();
+    emitStateChange('hudUpdate');
+  }
+}
+
+export function rotateContracts() {
+  STATE.contracts = generateContracts(Math.floor(Math.random() * 6));
+  persistProfiles();
+  emitStateChange('hudUpdate');
+}
+
+export function loadPilotProfile(callsignRaw) {
+  const cs = sanitizeCallsign(callsignRaw);
+  const prof = saveStore.profiles[cs];
+  if (!prof) return false;
+  STATE.callsign = cs;
+  saveStore.activePilot = cs;
+  STATE.shipClass = (prof.shipClass && SHIP_CLASSES[prof.shipClass]) ? prof.shipClass : 'vanguard';
+  STATE.forgePoints = typeof prof.forgePoints === 'number' ? prof.forgePoints : 0;
+  STATE.constructedSegments = getConstructedSegments();
+  STATE.deposited = prof.deposited ? [...prof.deposited] : [0, 0, 0];
+  STATE.cargo = prof.cargo ? [...prof.cargo] : [0, 0, 0];
+  STATE.credits = typeof prof.credits === 'number' ? prof.credits : 0;
+  STATE.upgrades = prof.upgrades ? { ...defaultUpgrades(), ...prof.upgrades } : defaultUpgrades();
+  STATE.repairKits = typeof prof.repairKits === 'number' ? prof.repairKits : 1;
+  STATE.thrusterTrail = (prof.thrusterTrail && TRAIL_COLORS[prof.thrusterTrail]) ? prof.thrusterTrail : 'amber';
+  STATE.tourCompleted = Boolean(prof.tourCompleted);
+  STATE.tourStep = typeof prof.tourStep === 'number' ? prof.tourStep : 0;
+  STATE.contracts = Array.isArray(prof.contracts) && prof.contracts.length === 3
+    ? prof.contracts.map((c) => ({ ...c }))
+    : generateContracts(0);
+  STATE.volumes = prof.volumes
+    ? { master: 0.8, thrusters: 0.75, sfx: 0.85, ...prof.volumes }
+    : { master: 0.8, thrusters: 0.75, sfx: 0.85 };
+  STATE.audioEnabled = typeof prof.audioEnabled === 'boolean' ? prof.audioEnabled : true;
+  if (prof.quality) STATE.quality = prof.quality;
+
+  recomputeProgression(false);
+  STATE.hull = STATE.maxHull;
+  emitStateChange('profileLoaded', { callsign: cs, quality: prof.quality });
+  emitStateChange('toast', { message: `LOADED PROFILE: ${cs}` });
+  return true;
+}
+
+export function createNewPilotProfile(callsignRaw) {
+  const cs = sanitizeCallsign(callsignRaw);
+  STATE.callsign = cs;
+  STATE.forgePoints = 0;
+  STATE.constructedSegments = 0;
+  STATE.deposited = [0, 0, 0];
+  STATE.cargo = [0, 0, 0];
+  STATE.credits = 0;
+  STATE.upgrades = defaultUpgrades();
+  STATE.repairKits = 1;
+  STATE.thrusterTrail = 'amber';
+  STATE.tourCompleted = false;
+  STATE.tourStep = 0;
+  STATE.contracts = generateContracts(1);
+  recomputeProgression(false);
+  STATE.hull = STATE.maxHull;
+  persistProfiles();
+  emitStateChange('profileCreated', { callsign: cs });
+  emitStateChange('toast', { message: `COMMISSIONED PILOT: ${cs}` });
+  return cs;
+}
+
+export function resetPilotProfile(callsignRaw) {
+  const cs = sanitizeCallsign(callsignRaw);
+  delete saveStore.profiles[cs];
+  try { localStorage.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore)); } catch {}
+  createNewPilotProfile(cs);
+  emitStateChange('toast', { message: `RESET SAVE: ${cs}` });
+}
+
+export function sellMineral(typeIndex) {
+  if (STATE.cargo[typeIndex] <= 0) return 0;
+  const earned = STATE.cargo[typeIndex] * MINERAL_TYPES[typeIndex].creditValue;
+  STATE.credits += earned;
+  STATE.cargo[typeIndex] = 0;
+  persistProfiles();
+  emitStateChange('purchase', { kind: 'sell' });
+  emitStateChange('hudUpdate');
+  emitStateChange('toast', { message: `SOLD ${MINERAL_TYPES[typeIndex].name.toUpperCase()} +${earned} CR` });
+  return earned;
+}
+
+export function sellAllMinerals() {
+  let earned = 0;
+  for (let t = 0; t < 3; t++) {
+    earned += STATE.cargo[t] * MINERAL_TYPES[t].creditValue;
+    STATE.cargo[t] = 0;
+  }
+  if (earned > 0) {
+    STATE.credits += earned;
+    persistProfiles();
+    emitStateChange('contractComplete', { kind: 'sellAll' });
+    emitStateChange('hudUpdate');
+    emitStateChange('toast', { message: `REFINED ALL CARGO +${earned} CR` });
+  }
+  return earned;
+}
+
+export function purchaseUpgrade(upgradeKey) {
+  const u = DRYDOCK_UPGRADES.find((x) => x.key === upgradeKey);
+  if (!u) return false;
+  const lvl = STATE.upgrades[u.key] || 1;
+  const cost = getUpgradeCost(u.baseCost, lvl);
+  if (lvl >= 5 || STATE.credits < cost) return false;
+  STATE.credits -= cost;
+  STATE.upgrades[u.key] = lvl + 1;
+  recomputeProgression(false);
+  if (u.key === 'hull') STATE.hull = Math.min(STATE.maxHull, STATE.hull + 45);
+  persistProfiles();
+  emitStateChange('purchase', { kind: 'upgrade', key: u.key, level: STATE.upgrades[u.key] });
+  emitStateChange('hudUpdate');
+  emitStateChange('toast', { message: `${u.name.toUpperCase()} LV ${STATE.upgrades[u.key]}` });
+  return true;
+}
+
+export function purchaseRepairKit() {
+  if (STATE.credits < 120) return false;
+  STATE.credits -= 120;
+  STATE.repairKits++;
+  persistProfiles();
+  emitStateChange('purchase', { kind: 'kit' });
+  emitStateChange('hudUpdate');
+  return true;
+}
+
+export function useRepairKit() {
+  if (STATE.repairKits <= 0 || STATE.hull >= STATE.maxHull) return false;
+  STATE.repairKits--;
+  STATE.hull = Math.min(STATE.maxHull, STATE.hull + 80);
+  persistProfiles();
+  emitStateChange('purchase', { kind: 'useKit' });
+  emitStateChange('hudUpdate');
+  emitStateChange('toast', { message: 'REPAIR KIT DEPLOYED (+80 HP)' });
+  return true;
+}
+
+export function setThrusterTrail(colorKey) {
+  if (!TRAIL_COLORS[colorKey]) return false;
+  STATE.thrusterTrail = colorKey;
+  persistProfiles();
+  emitStateChange('purchase', { kind: 'trail', colorKey });
+  emitStateChange('progression', { constructed: STATE.constructedSegments, prevBuilt: STATE.constructedSegments, announce: false });
+  emitStateChange('toast', { message: `TRAIL COLOR: ${TRAIL_COLORS[colorKey].name}` });
+  return true;
+}
+
+export function contributeMineral(typeIndex) {
+  const maxPts = getMaxForgePoints();
+  if (STATE.cargo[typeIndex] <= 0 || STATE.forgePoints >= maxPts) return 0;
+  const qty = STATE.cargo[typeIndex];
+  STATE.deposited[typeIndex] += qty;
+  STATE.forgePoints += qty * MINERAL_TYPES[typeIndex].forgeWeight;
+  STATE.cargo[typeIndex] = 0;
+  emitStateChange('forgeContribution', { typeIndex, qty });
+  emitStateChange('purchase', { kind: 'contrib' });
+  recomputeProgression(true);
+  persistProfiles();
+  return qty;
+}
+
+export function contributeAllMinerals() {
+  const maxPts = getMaxForgePoints();
+  if (STATE.forgePoints >= maxPts) return 0;
+  let total = 0;
+  for (let t = 2; t >= 0; t--) {
+    if (STATE.cargo[t] > 0) {
+      STATE.deposited[t] += STATE.cargo[t];
+      STATE.forgePoints += STATE.cargo[t] * MINERAL_TYPES[t].forgeWeight;
+      total += STATE.cargo[t];
+      STATE.cargo[t] = 0;
+    }
+  }
+  if (total > 0) {
+    emitStateChange('forgeContribution', { typeIndex: 1, qty: total, all: true });
+    recomputeProgression(true);
+    persistProfiles();
+  }
+  return total;
+}
+
+export function advanceOnboardingStep(expectedStep = null) {
+  if (STATE.tourCompleted) return;
+  if (expectedStep !== null && STATE.tourStep !== expectedStep) return;
+  STATE.tourStep++;
+  if (STATE.tourStep >= ONBOARDING_TIPS.length) {
+    STATE.tourCompleted = true;
+    emitStateChange('toast', { message: 'WELCOME TOUR COMPLETE' });
+  }
+  persistProfiles();
+  emitStateChange('onboarding');
+}
+
+export function skipOnboarding() {
+  STATE.tourCompleted = true;
+  persistProfiles();
+  emitStateChange('onboarding');
+}

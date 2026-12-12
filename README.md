@@ -9,23 +9,49 @@ Built by **Rohan Chandrakant Khadke** ([RohanKhadke20](https://github.com/RohanK
 
 ## Overview
 
-**Astrolith** is a self-contained, single-file WebGL 3D space exploration and mining game in [`index.html`](index.html) built on **Three.js (`v0.174.0`)** via ES module CDN with **zero external textures, 3D models, or audio files**. Everything—from volumetric GLSL nebula fog and god-rays to instanced mineral-vein asteroids, the hollow derelict megaship skeleton, the constructible Star-Forge Orbital Ring, and Web Audio synthesis—is generated procedurally in the browser.
+**Astrolith** is a procedural WebGL 3D space exploration and mining game powered by **Three.js (`^0.170.0`)** and **Vite** with **zero external textures, 3D models, or audio files**. Every visual layer—volumetric GLSL nebula fog, crepuscular god-rays, instanced mineral-vein asteroids, the hollow derelict megaship `TITAN-IX`, the constructible 12-segment Star-Forge Orbital Ring, Web Audio synthesis, and the 3D holographic radar HUD—is generated procedurally in modular Vanilla ES Modules.
 
 ---
 
-## Procedural 3D & Audio Architecture
+## Modular Architecture (`src/`)
 
-- **Zero-Dependency Single-File Engine (`index.html`)**: Uses `<script type="importmap">` importing Three.js directly from CDN with deterministic PRNG/3D value-noise sculpting and `localStorage` profile persistence.
+```text
+GameInterstellar/
+├── .github/workflows/deploy-pages.yml  # Node 20 CI build & GitHub Pages deployment
+├── index.html                          # Semantic HUD/overlay markup & safe-area CSS
+├── package.json                        # Three.js runtime dep & Vite build scripts
+├── vite.config.js                      # Base path config ('/GameInterstellar/' + local './')
+└── src/
+    ├── audio/
+    │   └── audioEngine.js              # Web Audio API synthesizer (thrusters, sonar echo, mining laser, chimes)
+    ├── engine/
+    │   ├── flightPhysics.js            # 6-DOF quaternion flight controller, collisions, Pointer Lock & touch dual-joysticks
+    │   └── worldScene.js               # Three.js renderer, postprocessing bloom, adaptive FPS scaler, 3D world & pools
+    ├── shaders/
+    │   └── nebulaShaders.js            # Custom GLSL shaders (skybox nebula, god-rays, dust motes, mineral veins, sonar)
+    ├── state/
+    │   └── gameState.js                # Event-driven central store, ship classes, upgrade curves, localStorage ('astrolith_save_v1')
+    ├── ui/
+    │   └── uiManager.js                # Pilot login, 1/5–5/5 onboarding, Drydock & Shop, Pause menu, 3D Radar & waypoints
+    └── main.js                         # Application bootstrap, rAF loop orchestration & clean resource disposal
+```
+
+---
+
+## Procedural 3D, Audio & Navigation Highlights
+
 - **Volumetric Deep-Space Environment**:
-  - **Custom GLSL Nebula Skybox & Cloud Volumes**: Multi-octave 3D fBm nebula filaments, procedural twinkling starfield, distant rift star corona, fly-through translucent cloud pockets, and matching `THREE.FogExp2` depth haze.
-  - **Volumetric God-Rays**: Instanced additive light cones with inverse-transpose Fresnel edge attenuation streaming past the derelict megaship.
-  - **GPU Toroidal Dust Particles**: Up to 4,500 particles wrapped continuously around the camera in the vertex shader (`Low` / `Medium` / `High` quality presets adjust particle draw range, cloud/ray counts, pixel ratio, and GLSL fBm octaves).
+  - Custom GLSL 3D fBm skybox nebula, shifting depth fog, distant blue-giant star corona, translucent nebula clouds, and additive volumetric god-rays.
+  - GPU toroidal dust particle field (up to `4,800` particles) scaled automatically via the **Auto-Adaptive FPS Scaler** (`High` / `Medium` / `Low` presets monitoring the `22ms` frame budget).
 - **Instanced Asteroids & Megastructures**:
-  - **324 Instanced Rotating Asteroids** across 3 sculpted geometries with custom GLSL ridged-noise glowing mineral veins (**Titanium**, **Helium-3**, **Aether Crystals**), bow floodlight illumination, hit flashes, and sonar highlights.
-  - **Hollow Derelict Megaship (`TITAN-IX`)**: Breached structural rib rings, longitudinal keel/spine girders, torn armor plates, interior glowing reactor rings, and harvestable Aether Crystal salvage clusters with local-space fly-through collision handling.
-  - **Star-Forge Orbital Ring**: Central 12-segment megastructure whose wireframe scaffolding visibly constructs into armored glowing reactor modules as resources are contributed.
+  - **420 Instanced Rotating Asteroids** across 4 sculpted rock variants with ridged-noise mineral veins (**Titanium**, **Helium-3**, **Aether Crystals**), floodlight illumination, hit flashes, and sonar rim highlights.
+  - **Hollow Derelict Megaship (`TITAN-IX`)**: Fly through breached hull ribs, longitudinal spine girders, and reactor conduits.
+  - **Star-Forge Orbital Ring**: 12-segment modular orbital megastructure assembled visibly in 3D as resources are contributed.
+- **3D Holographic Radar & Waypoint Navigation**:
+  - Bottom-right circular 3D wireframe radar (`#000000` / `#14213D` / `#FCA311`) with relative `±Y` elevation stem lines, active Sonar sweep ring, and target bearings.
+  - Screen-space projection for `STAR-FORGE`, `TITAN-IX`, and Sonar-scanned high-tier ore clusters with edge-clamped `#FCA311` directional arrows when targets leave the frustum.
 - **Procedural Web Audio API Synthesis**:
-  - Speed- and boost-modulated low thruster hum, multi-tap echo sonar pings, dual-oscillator fifth-harmonic mining beam, crystalline pickup chimes, and celebratory contract/construction chords with independent **Master**, **Thrusters**, and **SFX** mixer sliders.
+  - Velocity- and boost-modulated thruster sawtooth/brown-noise hum, stereo ping-pong delay sonar wave, harmonic mining beam + crackle extraction noise, crystal pickup chimes, and Cmaj9 megastructure chord swells.
 
 ---
 
@@ -42,7 +68,7 @@ Built by **Rohan Chandrakant Khadke** ([RohanKhadke20](https://github.com/RohanK
 | `Tab` | Deploy 3D volumetric sonar scanner wave |
 | `B` | Open Star-Forge Orbital Shop & Drydock (or fly into ring) |
 | `X` | Deploy consumable Hull Repair Kit (`+80 HP`) |
-| `L` / `M` / `H` | Toggle floodlights / mute audio / collapse controls panel |
+| `L` / `M` | Toggle floodlights / mute procedural audio |
 | `Esc` | Tactical Pause Menu (Audio mixer, Quality presets, Controls) |
 
 ---
@@ -59,41 +85,29 @@ Built by **Rohan Chandrakant Khadke** ([RohanKhadke20](https://github.com/RohanK
 
 ## Economy & Progression Balance
 
-### Refinery Mineral Values
-- **Titanium**: `15 CR` / unit (`+1.0` Star-Forge build weight)
-- **Helium-3**: `45 CR` / unit (`+1.5` Star-Forge build weight)
-- **Aether Crystals**: `140 CR` / unit (`+2.5` Star-Forge build weight)
-
-### Tiered Drydock Upgrades (`LV 1` → `LV 5`)
-Upgrade pricing follows the geometric curve:  
-`Cost = round(BaseCost * 1.85^(L - 1))`
-
-| Upgrade | Base Cost | Effect per Tier |
-| :--- | :---: | :--- |
-| **Plasma Thrusters** | `250 CR` | `+16%` cruise & overdrive speed/acceleration |
-| **Thermal Mining Beam** | `300 CR` | `+28%` laser extraction rate |
-| **Expanded Cargo Bay** | `200 CR` | `+40` cargo hold capacity |
-| **Long-Range Sonar** | `220 CR` | `+75m` 3D sonar scan radius |
-| **Reinforced Hull** | `280 CR` | `+45` max HP & stronger armor plating |
-
-### Consumables, Cosmetics & Contracts
-- **Hull Repair Kit**: `120 CR` (restores `+80 HP` on demand).
-- **Thruster Trail Colors**: `#FCA311` **Amber**, `#00F5D4` **Cyan**, `#FF2A54` **Crimson**.
-- **Station Contract Board**: 3 rotating extraction, sonar, megaship incursion, and ring-construction contracts awarding bonus Credits.
-- **Persistence**: Pilot callsigns (`New Pilot`, `Continue`, `Reset Save`), credits, cargo, upgrades, Star-Forge segments, onboarding tour state, and settings are persisted in `localStorage`.
+- **Refinery Mineral Values**: Titanium (`15 CR` / `+1.0` weight), Helium-3 (`45 CR` / `+1.5` weight), Aether Crystals (`140 CR` / `+2.5` weight).
+- **Tiered Drydock Upgrades (`LV 1` → `LV 5`)**: `Cost = Math.round(BaseCost * Math.pow(1.85, level - 1))` across **Plasma Thrusters** (`250 CR`), **Thermal Mining Beam** (`300 CR`), **Expanded Cargo Bay** (`200 CR`), **Long-Range Sonar** (`220 CR`), and **Reinforced Hull** (`280 CR`).
+- **Consumables, Cosmetics & Contracts**: Hull Repair Kits (`120 CR`), Thruster Trail colors (`#FCA311` Amber, `#00F5D4` Cyan, `#FF2A54` Crimson), and 3 rotating station contracts persisted in `localStorage` (`astrolith_save_v1`).
 
 ---
 
-## Run Locally
+## Local Development & Build
 
-Because `index.html` uses ES modules (`<script type="module">`), serve the repository root over any local HTTP server:
+### Prerequisites
+- Node.js `>= 20` and `npm`
+
+### Commands
 
 ```bash
-# Option 1: Node.js
-npx serve .
+# Install dependencies
+npm install
 
-# Option 2: Python 3
-python -m http.server 8080
+# Start Vite development server (uses relative './' base)
+npm run dev
+
+# Build production bundle into ./dist (configured for '/GameInterstellar/' on GitHub Pages)
+npm run build
+
+# Preview production bundle locally at http://localhost:4173/GameInterstellar/
+npm run preview
 ```
-
-Then open `http://localhost:8080` (or the port printed by `npx serve`) in a WebGL-capable browser.
