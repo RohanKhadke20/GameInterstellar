@@ -51,9 +51,9 @@ export const SHIP_CLASSES = {
 };
 
 export const MINERAL_TYPES = [
-  { name: 'Titanium',        color: new THREE.Color(0xe5e5e5), forgeWeight: 1.0, creditValue: 15 },
-  { name: 'Helium-3',        color: new THREE.Color(0xfca311), forgeWeight: 1.5, creditValue: 45 },
-  { name: 'Aether Crystals', color: new THREE.Color(0x00f5d4), forgeWeight: 2.5, creditValue: 140 }
+  { name: 'Titanium',        color: new THREE.Color(0xe5e5e5), cargoWeight: 1.0, forgeWeight: 1.0, creditValue: 15 },
+  { name: 'Helium-3',        color: new THREE.Color(0xfca311), cargoWeight: 1.5, forgeWeight: 1.5, creditValue: 45 },
+  { name: 'Aether Crystals', color: new THREE.Color(0x00f5d4), cargoWeight: 2.0, forgeWeight: 2.5, creditValue: 140 }
 ];
 
 export const TRAIL_COLORS = {
@@ -65,10 +65,26 @@ export const TRAIL_COLORS = {
 export const DRYDOCK_UPGRADES = [
   { key: 'thrust', name: 'Plasma Thrusters',    desc: '+16% Speed & Overdrive/tier', baseCost: 250, mult: 1.85 },
   { key: 'laser',  name: 'Thermal Mining Beam', desc: '+28% Extraction Speed/tier',  baseCost: 300, mult: 1.85 },
-  { key: 'cargo',  name: 'Expanded Cargo Bay',  desc: '+40 Cargo Capacity/tier',     baseCost: 200, mult: 1.85 },
+  { key: 'cargo',  name: 'Expanded Cargo Bay',  desc: '+60 Cargo Capacity/tier',     baseCost: 200, mult: 1.85 },
   { key: 'sonar',  name: 'Long-Range Sonar',    desc: '+75m Sonar Range/tier',       baseCost: 220, mult: 1.85 },
   { key: 'hull',   name: 'Reinforced Hull',     desc: '+45 Max Hull & Armor/tier',   baseCost: 280, mult: 1.85 }
 ];
+
+export const STAR_FORGE_TIERS = [
+  { tier: 1, minSegment: 1, maxSegment: 4,  credits: 150, minerals: [10, 4, 0] },
+  { tier: 2, minSegment: 5, maxSegment: 8,  credits: 350, minerals: [18, 10, 4] },
+  { tier: 3, minSegment: 9, maxSegment: 12, credits: 650, minerals: [28, 16, 10] }
+];
+
+export function getSegmentRequirement(segmentNumber) {
+  if (segmentNumber < 1 || segmentNumber > CONFIG.world.starForgeSegments) return null;
+  const spec = STAR_FORGE_TIERS.find((t) => segmentNumber >= t.minSegment && segmentNumber <= t.maxSegment);
+  return spec ? { tier: spec.tier, segment: segmentNumber, credits: spec.credits, minerals: [...spec.minerals] } : null;
+}
+
+export function getRefineryBonusMultiplier(segmentsBuilt = getConstructedSegments()) {
+  return segmentsBuilt >= 8 ? 1.25 : 1.0;
+}
 
 export const CONTRACT_TEMPLATES = [
   { id: 'c_ti',    kind: 'mine',    mineral: 0,  target: 6, reward: 190, title: 'TITANIUM QUOTA',     desc: 'Mine 6 Titanium chunks.' },
@@ -113,24 +129,31 @@ const isTouchDevice =
   typeof window !== 'undefined' &&
   (('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || window.matchMedia('(pointer: coarse)').matches);
 
-// Load unified save object from 'astrolith_save_v1' (migrating legacy keys if present)
-let saveStore = { activePilot: 'CMDR-ASTRA', profiles: {} };
-try {
-  const rawSave = localStorage.getItem(CONFIG.storage.saveKey);
-  if (rawSave) {
-    const parsed = JSON.parse(rawSave);
-    if (parsed && typeof parsed === 'object') {
-      saveStore.profiles = parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {};
-      saveStore.activePilot = sanitizeCallsign(parsed.activePilot || Object.keys(saveStore.profiles)[0] || 'CMDR-ASTRA');
+function readStorageStore() {
+  const store = { activePilot: 'CMDR-ASTRA', profiles: {} };
+  try {
+    const ls = globalThis.localStorage;
+    if (!ls) return store;
+    const rawSave = ls.getItem(CONFIG.storage.saveKey);
+    if (rawSave) {
+      const parsed = JSON.parse(rawSave);
+      if (parsed && typeof parsed === 'object') {
+        store.profiles = parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {};
+        store.activePilot = sanitizeCallsign(parsed.activePilot || Object.keys(store.profiles)[0] || 'CMDR-ASTRA');
+      }
+    } else {
+      const legacyProfs = ls.getItem(CONFIG.storage.legacyProfilesKey);
+      const legacyActive = ls.getItem(CONFIG.storage.legacyActivePilotKey);
+      if (legacyProfs) store.profiles = JSON.parse(legacyProfs) || {};
+      if (legacyActive) store.activePilot = sanitizeCallsign(legacyActive);
+      else if (Object.keys(store.profiles).length > 0) store.activePilot = Object.keys(store.profiles)[0];
     }
-  } else {
-    const legacyProfs = localStorage.getItem(CONFIG.storage.legacyProfilesKey);
-    const legacyActive = localStorage.getItem(CONFIG.storage.legacyActivePilotKey);
-    if (legacyProfs) saveStore.profiles = JSON.parse(legacyProfs) || {};
-    if (legacyActive) saveStore.activePilot = sanitizeCallsign(legacyActive);
-    else if (Object.keys(saveStore.profiles).length > 0) saveStore.activePilot = Object.keys(saveStore.profiles)[0];
-  }
-} catch {}
+  } catch {}
+  return store;
+}
+
+// Load unified save object from 'astrolith_save_v1' (migrating legacy keys if present)
+let saveStore = readStorageStore();
 
 const initProf = saveStore.profiles[saveStore.activePilot] || null;
 
@@ -254,8 +277,70 @@ export function getPilotProfiles() {
   return saveStore.profiles;
 }
 
-export function getCargoTotal() {
-  return STATE.cargo[0] + STATE.cargo[1] + STATE.cargo[2];
+export function getCargoWeight(cargo = STATE.cargo) {
+  const raw =
+    cargo[0] * MINERAL_TYPES[0].cargoWeight +
+    cargo[1] * MINERAL_TYPES[1].cargoWeight +
+    cargo[2] * MINERAL_TYPES[2].cargoWeight;
+  return Number(raw.toFixed(4));
+}
+
+export function getCargoTotal(cargo = STATE.cargo) {
+  return getCargoWeight(cargo);
+}
+
+export function addCargo(typeIndex, amount = 1) {
+  const mineral = MINERAL_TYPES[typeIndex];
+  const req = Math.floor(amount);
+  if (!mineral || req <= 0) {
+    const used = getCargoWeight();
+    return { added: 0, clamped: false, weightUsed: used, remainingCapacity: Math.max(0, STATE.cargoCapacity - used) };
+  }
+  const usedBefore = getCargoWeight();
+  const remaining = Math.max(0, STATE.cargoCapacity - usedBefore);
+  const maxAddable = Math.floor((remaining + 1e-9) / mineral.cargoWeight);
+  const added = Math.max(0, Math.min(req, maxAddable));
+  if (added > 0) STATE.cargo[typeIndex] += added;
+  const usedAfter = getCargoWeight();
+  return {
+    added,
+    clamped: added < req,
+    weightUsed: usedAfter,
+    remainingCapacity: Math.max(0, Number((STATE.cargoCapacity - usedAfter).toFixed(4)))
+  };
+}
+
+export function selectShipClass(classKey) {
+  const cls = SHIP_CLASSES[classKey];
+  if (!cls) return null;
+  STATE.shipClass = classKey;
+  recomputeProgression(false);
+  STATE.hull = STATE.maxHull;
+  return cls;
+}
+
+export function resetStateForTest(callsign = 'CMDR-ASTRA') {
+  saveStore = readStorageStore();
+  STATE.playing = false;
+  STATE.launching = false;
+  STATE.paused = false;
+  STATE.drydockOpen = false;
+  STATE.controlsOpen = false;
+  STATE.callsign = sanitizeCallsign(callsign);
+  STATE.shipClass = 'vanguard';
+  STATE.forgePoints = 0;
+  STATE.constructedSegments = 0;
+  STATE.deposited = [0, 0, 0];
+  STATE.cargo = [0, 0, 0];
+  STATE.credits = 0;
+  STATE.upgrades = defaultUpgrades();
+  STATE.repairKits = 1;
+  STATE.thrusterTrail = 'amber';
+  STATE.tourCompleted = false;
+  STATE.tourStep = 0;
+  STATE.contracts = generateContracts(0);
+  recomputeProgression(false);
+  STATE.hull = STATE.maxHull;
 }
 
 export function getMaxForgePoints() {
@@ -295,7 +380,8 @@ export function persistProfiles() {
       quality: STATE.quality,
       updatedAt: Date.now()
     };
-    localStorage.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore));
+    const ls = globalThis.localStorage;
+    if (ls) ls.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore));
   } catch {}
 }
 
@@ -311,7 +397,7 @@ export function recomputeProgression(announce = false) {
   STATE.shieldLevel = u.hull + Math.floor(constructed / 3);
   STATE.maxHull = cls.baseHull + (u.hull - 1) * 45 + Math.floor(constructed / 3) * 35;
   STATE.hull = Math.min(STATE.maxHull, STATE.hull);
-  STATE.cargoCapacity = cls.baseCargo + (u.cargo - 1) * 40 + constructed * 6;
+  STATE.cargoCapacity = cls.baseCargo + (u.cargo - 1) * 60 + constructed * 6;
   STATE.scannerRange = 260 + cls.scannerBonus + (u.sonar - 1) * 75 + Math.floor((constructed + 1) / 2) * 40;
   STATE.maxEnergy = 100 + constructed * 12 + (u.thrust - 1) * 10;
   STATE.energyRegen = 18 + constructed * 2.5 + (u.laser - 1) * 2;
@@ -418,14 +504,19 @@ export function createNewPilotProfile(callsignRaw) {
 export function resetPilotProfile(callsignRaw) {
   const cs = sanitizeCallsign(callsignRaw);
   delete saveStore.profiles[cs];
-  try { localStorage.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore)); } catch {}
+  try {
+    const ls = globalThis.localStorage;
+    if (ls) ls.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore));
+  } catch {}
   createNewPilotProfile(cs);
   emitStateChange('toast', { message: `RESET SAVE: ${cs}` });
 }
 
 export function sellMineral(typeIndex) {
   if (STATE.cargo[typeIndex] <= 0) return 0;
-  const earned = STATE.cargo[typeIndex] * MINERAL_TYPES[typeIndex].creditValue;
+  const bonus = getRefineryBonusMultiplier();
+  const baseEarned = STATE.cargo[typeIndex] * MINERAL_TYPES[typeIndex].creditValue;
+  const earned = Math.round(baseEarned * bonus);
   STATE.credits += earned;
   STATE.cargo[typeIndex] = 0;
   persistProfiles();
@@ -436,11 +527,13 @@ export function sellMineral(typeIndex) {
 }
 
 export function sellAllMinerals() {
-  let earned = 0;
+  const bonus = getRefineryBonusMultiplier();
+  let baseEarned = 0;
   for (let t = 0; t < 3; t++) {
-    earned += STATE.cargo[t] * MINERAL_TYPES[t].creditValue;
+    baseEarned += STATE.cargo[t] * MINERAL_TYPES[t].creditValue;
     STATE.cargo[t] = 0;
   }
+  const earned = Math.round(baseEarned * bonus);
   if (earned > 0) {
     STATE.credits += earned;
     persistProfiles();
@@ -531,6 +624,33 @@ export function contributeAllMinerals() {
     persistProfiles();
   }
   return total;
+}
+
+export function buildStarForgeSegment() {
+  const built = getConstructedSegments();
+  if (built >= CONFIG.world.starForgeSegments) {
+    return { built: false, reason: 'MAX_SEGMENTS' };
+  }
+  const nextSeg = built + 1;
+  const req = getSegmentRequirement(nextSeg);
+  if (!req) return { built: false, reason: 'INVALID_SEGMENT' };
+  if (STATE.credits < req.credits) {
+    return { built: false, reason: 'INSUFFICIENT_CREDITS', requirement: req };
+  }
+  for (let i = 0; i < 3; i++) {
+    if (STATE.cargo[i] < req.minerals[i]) {
+      return { built: false, reason: 'INSUFFICIENT_RESOURCES', requirement: req };
+    }
+  }
+  STATE.credits -= req.credits;
+  for (let i = 0; i < 3; i++) {
+    STATE.cargo[i] -= req.minerals[i];
+    STATE.deposited[i] += req.minerals[i];
+  }
+  STATE.forgePoints = nextSeg * CONFIG.world.pointsPerSegment;
+  recomputeProgression(true);
+  persistProfiles();
+  return { built: true, segment: nextSeg, tier: req.tier, requirement: req };
 }
 
 export function advanceOnboardingStep(expectedStep = null) {

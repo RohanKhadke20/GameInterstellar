@@ -7,30 +7,31 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
+.vite/
+coverage/
 *.local
 
-# Editor directories and files
+# Environment Variables
+.env
+.env.*
+
+# IDE & OS Files
 .vscode/*
 !.vscode/extensions.json
-.idea
+.idea/
 .DS_Store
+Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
 
-# Environment variables
-.env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-
-# SQLite databases & runtime journals
+# SQLite Databases
 *.db
 *.db-journal
 *.db-wal

@@ -1,0 +1,284 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  CONFIG,
+  SHIP_CLASSES,
+  MINERAL_TYPES,
+  DRYDOCK_UPGRADES,
+  STAR_FORGE_TIERS,
+  STATE,
+  getUpgradeCost,
+  getCargoWeight,
+  getCargoTotal,
+  getConstructedSegments,
+  getRefineryBonusMultiplier,
+  getSegmentRequirement,
+  addCargo,
+  selectShipClass,
+  purchaseUpgrade,
+  sellMineral,
+  sellAllMinerals,
+  buildStarForgeSegment,
+  loadPilotProfile,
+  persistProfiles,
+  resetStateForTest
+} from '../src/state/gameState.js';
+
+function createLocalStorageMock() {
+  const store = new Map();
+  return {
+    getItem(key) {
+      return store.has(key) ? store.get(key) : null;
+    },
+    setItem(key, value) {
+      store.set(key, String(value));
+    },
+    removeItem(key) {
+      store.delete(key);
+    },
+    clear() {
+      store.clear();
+    }
+  };
+}
+
+describe('Astrolith gameState core logic', () => {
+  beforeEach(() => {
+    globalThis.localStorage = createLocalStorageMock();
+    resetStateForTest('TEST-PILOT');
+  });
+
+  afterEach(() => {
+    delete globalThis.localStorage;
+  });
+
+  describe('Ship Class Initialization', () => {
+    it('initializes Vanguard Scout with 120 cargo, 100 HP, and recon multipliers', () => {
+      const cls = selectShipClass('vanguard');
+      expect(cls).toBe(SHIP_CLASSES.vanguard);
+      expect(STATE.cargoCapacity).toBe(120);
+      expect(STATE.maxHull).toBe(100);
+      expect(STATE.hull).toBe(100);
+      expect(cls.baseSpeed).toBe(45);
+      expect(cls.scannerBonus).toBe(55);
+      expect(STATE.scannerRange).toBe(315);
+      expect(cls.laserMult).toBe(1.0);
+    });
+
+    it('initializes Titan Hauler with 350 cargo, 220 HP, and heavy yield/armor multipliers', () => {
+      const cls = selectShipClass('titan');
+      expect(cls).toBe(SHIP_CLASSES.titan);
+      expect(STATE.cargoCapacity).toBe(350);
+      expect(STATE.maxHull).toBe(220);
+      expect(STATE.hull).toBe(220);
+      expect(cls.baseSpeed).toBe(28);
+      expect(cls.laserMult).toBe(1.35);
+      expect(cls.armorMult).toBe(0.62);
+    });
+
+    it('initializes Specter Interceptor with 80 cargo, 130 HP, and high-speed multipliers', () => {
+      const cls = selectShipClass('specter');
+      expect(cls).toBe(SHIP_CLASSES.specter);
+      expect(STATE.cargoCapacity).toBe(80);
+      expect(STATE.maxHull).toBe(130);
+      expect(STATE.hull).toBe(130);
+      expect(cls.baseSpeed).toBe(52);
+      expect(cls.boostSpeed).toBe(98);
+      expect(cls.rollAccel).toBe(6.8);
+      expect(cls.boostDrain).toBe(12);
+    });
+  });
+
+  describe('Exponential Upgrade Cost Curve & Caps', () => {
+    it('matches Cost = Math.round(BaseCost * Math.pow(1.85, level - 1)) for tiers 1..5 across all 5 systems', () => {
+      const expectedBase = {
+        thrust: 250,
+        laser: 300,
+        cargo: 200,
+        sonar: 220,
+        hull: 280
+      };
+
+      for (const upg of DRYDOCK_UPGRADES) {
+        expect(upg.baseCost).toBe(expectedBase[upg.key]);
+        for (let level = 1; level <= 5; level++) {
+          const expected = Math.round(expectedBase[upg.key] * Math.pow(1.85, level - 1));
+          expect(getUpgradeCost(upg.baseCost, level)).toBe(expected);
+        }
+      }
+    });
+
+    it('deducts credits per tier up to LV 5 and blocks upgrades when maxed or lacking credits', () => {
+      selectShipClass('vanguard');
+      // Fails with insufficient credits
+      STATE.credits = 199;
+      expect(purchaseUpgrade('cargo')).toBe(false);
+      expect(STATE.upgrades.cargo).toBe(1);
+      expect(STATE.credits).toBe(199);
+
+      // Fund generously and upgrade Expanded Cargo Bay from LV 1 -> LV 5
+      STATE.credits = 10000;
+      const expectedSpent = [200, 370, 685, 1266];
+      for (let i = 0; i < expectedSpent.length; i++) {
+        const beforeCredits = STATE.credits;
+        const ok = purchaseUpgrade('cargo');
+        expect(ok).toBe(true);
+        expect(STATE.upgrades.cargo).toBe(i + 2);
+        expect(beforeCredits - STATE.credits).toBe(expectedSpent[i]);
+      }
+
+      // Expanded Cargo Bay is +60/tier => base 120 + (5 - 1) * 60 = 360
+      expect(STATE.cargoCapacity).toBe(360);
+
+      // Cannot exceed max level 5 even with abundant credits
+      const creditsAtCap = STATE.credits;
+      expect(purchaseUpgrade('cargo')).toBe(false);
+      expect(STATE.upgrades.cargo).toBe(5);
+      expect(STATE.credits).toBe(creditsAtCap);
+    });
+  });
+
+  describe('Cargo Weight & Capacity Clamping', () => {
+    it('tracks weighted volume for Titanium (1.0), Helium-3 (1.5), and Aether Crystals (2.0)', () => {
+      expect(MINERAL_TYPES[0].cargoWeight).toBe(1.0);
+      expect(MINERAL_TYPES[1].cargoWeight).toBe(1.5);
+      expect(MINERAL_TYPES[2].cargoWeight).toBe(2.0);
+
+      selectShipClass('vanguard'); // 120 capacity
+      addCargo(0, 10); // 10 * 1.0 = 10
+      addCargo(1, 6);  // 6 * 1.5 = 9
+      addCargo(2, 5);  // 5 * 2.0 = 10
+      expect(getCargoWeight()).toBe(29);
+      expect(getCargoTotal()).toBe(29);
+    });
+
+    it('applies +60/tier Expanded Cargo Bay capacity and clamps partial/full additions without overflow', () => {
+      selectShipClass('specter'); // base 80 capacity
+      STATE.credits = 1000;
+      expect(purchaseUpgrade('cargo')).toBe(true); // LV 2 => 80 + 60 = 140
+      expect(STATE.cargoCapacity).toBe(140);
+
+      // Fill to 135.0 weight (45 Helium-3 * 1.5 = 67.5; 30 Aether * 2.0 = 60 => 127.5; +7.5 via 5 He-3 = 135)
+      addCargo(1, 50); // 75.0
+      addCargo(2, 30); // +60.0 = 135.0
+      expect(getCargoWeight()).toBe(135);
+
+      // Try adding 4 Aether (8.0 weight requested, only 5.0 free => clamps to 2 units = 4.0 weight)
+      const partialAether = addCargo(2, 4);
+      expect(partialAether.added).toBe(2);
+      expect(partialAether.clamped).toBe(true);
+      expect(getCargoWeight()).toBe(139);
+
+      // 1.0 free: Aether (2.0) cannot fit at all -> 0 added; Titanium (1.0) fits 1
+      const zeroAether = addCargo(2, 1);
+      expect(zeroAether.added).toBe(0);
+      expect(zeroAether.clamped).toBe(true);
+
+      const topOffTi = addCargo(0, 5);
+      expect(topOffTi.added).toBe(1);
+      expect(topOffTi.clamped).toBe(true);
+      expect(getCargoWeight()).toBe(140);
+
+      // At 100% capacity, any further cargo additions yield 0 added with zero overflow
+      expect(addCargo(0, 10).added).toBe(0);
+      expect(addCargo(1, 10).added).toBe(0);
+      expect(addCargo(2, 10).added).toBe(0);
+      expect(getCargoWeight()).toBe(140);
+    });
+  });
+
+  describe('Refinery Sell Math & Star-Forge Megastructure Progression', () => {
+    it('pays exact Credit values (15 / 45 / 140 CR) before Segment 8', () => {
+      selectShipClass('titan');
+      STATE.cargo = [4, 2, 1];
+      expect(getRefineryBonusMultiplier()).toBe(1.0);
+
+      expect(sellMineral(0)).toBe(60);  // 4 * 15
+      expect(sellMineral(1)).toBe(90);  // 2 * 45
+      expect(sellMineral(2)).toBe(140); // 1 * 140
+      expect(STATE.credits).toBe(290);
+      expect(STATE.cargo).toEqual([0, 0, 0]);
+
+      STATE.cargo = [10, 4, 2]; // 150 + 180 + 280 = 610
+      expect(sellAllMinerals()).toBe(610);
+      expect(STATE.credits).toBe(900);
+    });
+
+    it('constructs all 12 Star-Forge segments across Tiers 1..3 with exact deductions and unlocks +25% refinery bonus at Segment 8', () => {
+      selectShipClass('titan');
+      expect(STAR_FORGE_TIERS).toHaveLength(3);
+
+      // Cannot build Segment 1 without required minerals/credits
+      STATE.credits = 100;
+      STATE.cargo = [10, 4, 0];
+      expect(buildStarForgeSegment().built).toBe(false);
+
+      // Grant exact sum of credits & resources across Segments 1..12
+      let totalCrNeeded = 0;
+      const totalResNeeded = [0, 0, 0];
+      for (let s = 1; s <= 12; s++) {
+        const req = getSegmentRequirement(s);
+        totalCrNeeded += req.credits;
+        totalResNeeded[0] += req.minerals[0];
+        totalResNeeded[1] += req.minerals[1];
+        totalResNeeded[2] += req.minerals[2];
+      }
+
+      STATE.credits = totalCrNeeded;
+      STATE.cargo = [...totalResNeeded];
+
+      // Build Tier 1 (Segments 1..4) and Tier 2 (Segments 5..8)
+      for (let s = 1; s <= 8; s++) {
+        const prevCredits = STATE.credits;
+        const prevCargo = [...STATE.cargo];
+        const req = getSegmentRequirement(s);
+        const res = buildStarForgeSegment();
+
+        expect(res.built).toBe(true);
+        expect(res.segment).toBe(s);
+        expect(res.tier).toBe(s <= 4 ? 1 : 2);
+        expect(prevCredits - STATE.credits).toBe(req.credits);
+        expect(prevCargo[0] - STATE.cargo[0]).toBe(req.minerals[0]);
+        expect(prevCargo[1] - STATE.cargo[1]).toBe(req.minerals[1]);
+        expect(prevCargo[2] - STATE.cargo[2]).toBe(req.minerals[2]);
+      }
+
+      expect(getConstructedSegments()).toBe(8);
+      expect(getRefineryBonusMultiplier()).toBe(1.25);
+
+      // Verify +25% Refinery bonus active at Segment 8 while keeping Tier 3 exact credits separate
+      const savedTier3Credits = STATE.credits;
+      const savedTier3Cargo = [...STATE.cargo];
+      STATE.cargo = [4, 2, 1]; // base = 60 + 90 + 140 = 290 => +25% = 362.5 (rounded per call / total)
+      expect(sellMineral(0)).toBe(Math.round(60 * 1.25));  // 75 CR
+      expect(sellMineral(1)).toBe(Math.round(90 * 1.25));  // 113 CR
+      expect(sellMineral(2)).toBe(Math.round(140 * 1.25)); // 175 CR
+      STATE.credits = savedTier3Credits;
+      STATE.cargo = savedTier3Cargo;
+
+      // Build Tier 3 (Segments 9..12)
+      for (let s = 9; s <= 12; s++) {
+        const res = buildStarForgeSegment();
+        expect(res.built).toBe(true);
+        expect(res.segment).toBe(s);
+        expect(res.tier).toBe(3);
+      }
+
+      expect(getConstructedSegments()).toBe(12);
+      expect(STATE.credits).toBe(0);
+      expect(STATE.cargo).toEqual([0, 0, 0]);
+      expect(buildStarForgeSegment()).toEqual({ built: false, reason: 'MAX_SEGMENTS' });
+
+      // Confirm persisted to localStorage under 'astrolith_save_v1'
+      persistProfiles();
+      const rawSaved = globalThis.localStorage.getItem(CONFIG.storage.saveKey);
+      expect(rawSaved).toBeTruthy();
+      const parsed = JSON.parse(rawSaved);
+      expect(parsed.profiles['TEST-PILOT'].forgePoints).toBe(120);
+
+      // Reload into fresh state and verify persistence
+      STATE.forgePoints = 0;
+      expect(loadPilotProfile('TEST-PILOT')).toBe(true);
+      expect(getConstructedSegments()).toBe(12);
+    });
+  });
+});
