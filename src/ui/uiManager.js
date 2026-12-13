@@ -42,9 +42,10 @@ import {
   advanceContract,
   subscribeState
 } from '../state/gameState.js';
+import { sessionMode } from '../state/sessionMode.js';
 
 export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
-  const { camera, shipGroup, asteroids } = world;
+  const { camera, shipGroup } = world;
   const DRYDOCK_TABS = ['refinery', 'upgrades', 'cosmetics', 'megastructure', 'contracts'];
 
   const dom = {
@@ -83,9 +84,63 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     radarRangeLbl: document.getElementById('radar-range-lbl')
   };
 
+  // Pre-cached HUD node references & dirty-check state (zero per-frame DOM queries)
+  const hudEls = {
+    speed: document.getElementById('val-speed'),
+    mass: document.getElementById('val-mass'),
+    pos: document.getElementById('val-pos'),
+    shieldVal: document.getElementById('val-shield'),
+    shieldBar: document.getElementById('bar-shield'),
+    hullVal: document.getElementById('val-hull'),
+    hullBar: document.getElementById('bar-hull'),
+    credits: document.getElementById('val-credits'),
+    energyVal: document.getElementById('val-energy'),
+    energyArc: document.getElementById('arc-cap-path'),
+    heatVal: document.getElementById('val-heat'),
+    heatArc: document.getElementById('arc-heat-path'),
+    ventAlert: document.getElementById('arc-vent-alert'),
+    ventState: document.getElementById('val-vent-state'),
+    fa: document.getElementById('val-fa'),
+    dockClr: document.getElementById('val-dock-clearance'),
+    forgeBanner: document.getElementById('forge-status'),
+    dockPrompt: document.getElementById('dock-prompt-pill'),
+    boost: document.getElementById('val-boost'),
+    fps: document.getElementById('hud-fps'),
+    zone: document.getElementById('val-zone'),
+    lockRing: document.getElementById('mining-lock-ring'),
+    lockArc: document.getElementById('mining-lock-arc'),
+    effTag: document.getElementById('mining-eff-tag'),
+    targetName: document.getElementById('target-name'),
+    targetDist: document.getElementById('target-dist'),
+    targetSub: document.getElementById('target-sub'),
+    prograde: document.getElementById('prograde-marker'),
+    rollRing: document.getElementById('roll-ring'),
+    threatInd: document.getElementById('threat-indicator'),
+    droneBracket: document.getElementById('drone-target-bracket'),
+    droneLockLbl: document.getElementById('drone-lock-label'),
+    droneHpFill: document.getElementById('drone-hp-fill'),
+    tipFill: document.getElementById('tip-progress-fill'),
+    tipPctLbl: document.getElementById('tip-pct-lbl'),
+    advisoryBanner: document.getElementById('orion-advisory-banner')
+  };
+  const prevHud = Object.create(null);
+
+  function setTextDirty(key, el, text) {
+    if (el && prevHud[key] !== text) {
+      prevHud[key] = text;
+      el.textContent = text;
+    }
+  }
+
+  function setWidthDirty(key, el, pctStr) {
+    if (el && prevHud[key] !== pctStr) {
+      prevHud[key] = pctStr;
+      el.style.width = pctStr;
+    }
+  }
+
   const radarCtx = dom.radarCanvas.getContext('2d');
   let toastTimer = 0;
-  let cinematicPhase = 'BOOT_BLACKOUT';
   const trackedTimers = new Set();
   const trackedRafs = new Set();
   let launchSpooling = false;
@@ -93,14 +148,6 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   let advisoryTimer = 0;
   const ARC_FLANK_LEN = 158;
   const LOCK_RING_LEN = 176;
-
-  function setCinematicPhase(nextPhase) {
-    cinematicPhase = nextPhase;
-  }
-
-  function getCinematicPhase() {
-    return cinematicPhase;
-  }
 
   function scheduleTimer(fn, delayMs) {
     const id = setTimeout(() => {
@@ -148,7 +195,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
 
   function enterDocksideOrbit(withIrisFade = true) {
     clearIntroTimers();
-    cinematicPhase = 'DOCKSIDE_ORBIT';
+    sessionMode.enterDocksideOrbit();
     triggerDockDeployment();
     audio.playDockSonarChime();
     if (withIrisFade) {
@@ -162,7 +209,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   }
 
   function skipIntro() {
-    if (cinematicPhase !== 'BOOT_BLACKOUT' && cinematicPhase !== 'ORION_REBOOT') return;
+    if (!sessionMode.isBootSequence()) return;
     audio.unlock();
     audio.playStaticPulse(0.18);
     audio.playRebootWarning(true);
@@ -175,7 +222,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
 
   function startIntroSequence() {
     clearIntroTimers();
-    cinematicPhase = 'BOOT_BLACKOUT';
+    sessionMode.resetBoot();
     dom.overlayMenu.classList.add('hidden');
     dom.overlayMenu.classList.remove('dock-deployed', 'dock-sweeping', 'dock-exit');
     dom.hud.classList.add('hud-hidden');
@@ -200,7 +247,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     }, 80);
 
     scheduleTimer(() => {
-      cinematicPhase = 'ORION_REBOOT';
+      sessionMode.enterOrionReboot();
       dom.overlayBlackout.classList.add('ramp-focus');
       dom.blackoutLine1.textContent = '[UNKNOWN VOICE]: "Can anyone hear me? Do not let it reach the-"';
       dom.blackoutLine1.classList.add('visible');
@@ -339,7 +386,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   }
 
   function renderOnboardingTip() {
-    if (STATE.tourCompleted || !STATE.playing) {
+    if (STATE.tourCompleted || !sessionMode.isFlightActive()) {
       dom.commsTipCard.classList.add('hidden');
       return;
     }
@@ -504,11 +551,44 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     });
   }
 
+  function applyDrydockClosedDOM() {
+    STATE.dockAutoSuppressed = true;
+    dom.overlayDrydock.classList.add('hidden');
+    world.restoreCockpitCamera?.();
+    if (sessionMode.isFlightActive()) {
+      dom.hud.classList.remove('hud-hidden');
+      renderOnboardingTip();
+    }
+  }
+
+  function applyPauseOpenDOM() {
+    document.getElementById('vol-master').value = Math.round(STATE.volumes.master * 100);
+    document.getElementById('vol-thrusters').value = Math.round(STATE.volumes.thrusters * 100);
+    document.getElementById('vol-sfx').value = Math.round(STATE.volumes.sfx * 100);
+    document.getElementById('vol-master-val').textContent = `${Math.round(STATE.volumes.master * 100)}%`;
+    document.getElementById('vol-thrusters-val').textContent = `${Math.round(STATE.volumes.thrusters * 100)}%`;
+    document.getElementById('vol-sfx-val').textContent = `${Math.round(STATE.volumes.sfx * 100)}%`;
+    dom.overlayPause.classList.remove('hidden');
+  }
+
+  function applyResumeDOM() {
+    dom.overlayPause.classList.add('hidden');
+    dom.overlayControls.classList.add('hidden');
+    if (sessionMode.isFlightActive()) renderOnboardingTip();
+  }
+
+  function applyManualDOM(isOpen) {
+    if (isOpen) {
+      dom.overlayPause.classList.add('hidden');
+      dom.overlayManual.classList.remove('hidden');
+    } else {
+      dom.overlayManual.classList.add('hidden');
+      if (sessionMode.isFlightActive()) renderOnboardingTip();
+    }
+  }
+
   function openDrydock(tab = 'refinery') {
-    if (STATE.drydockOpen) return;
-    STATE.drydockOpen = true;
-    STATE.playing = false;
-    STATE.miningActive = false;
+    if (!sessionMode.openDrydock()) return;
     recordSafeDockingSortie();
     advanceStationMarket();
     advanceOnboardingStep(4);
@@ -517,21 +597,11 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     dom.toast.style.opacity = '0';
     dom.hud.classList.add('hud-hidden');
     dom.overlayDrydock.classList.remove('hidden');
-    flight.exitSafePointerLock();
   }
 
   function closeDrydock() {
-    if (!STATE.drydockOpen) return;
-    STATE.drydockOpen = false;
-    STATE.dockAutoSuppressed = true;
-    dom.overlayDrydock.classList.add('hidden');
-    world.restoreCockpitCamera?.();
-    if (!STATE.paused && dom.overlayMenu.classList.contains('hidden')) {
-      STATE.playing = true;
-      dom.hud.classList.remove('hud-hidden');
-      renderOnboardingTip();
-      flight.requestSafePointerLock();
-    }
+    if (!sessionMode.closeDrydock()) return;
+    applyDrydockClosedDOM();
   }
 
   function setManualTab(idx) {
@@ -546,58 +616,24 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
 
   function toggleFieldManual(forceOpen = null) {
     if (!dom.overlayManual) return;
-    if (cinematicPhase !== 'ACTIVE_FLIGHT') return;
-    const nextOpen = forceOpen !== null ? Boolean(forceOpen) : !STATE.manualOpen;
-    if (nextOpen === STATE.manualOpen) return;
-    STATE.manualOpen = nextOpen;
+    if (!sessionMode.toggleManual(forceOpen)) return;
+    const isOpen = sessionMode.isManualOpen();
     audio.unlock();
-    audio.playSelectionTick(nextOpen);
-    if (nextOpen) {
-      STATE.playing = false;
-      STATE.miningActive = false;
-      STATE.pulseFiring = false;
-      STATE.paused = false;
-      dom.overlayPause.classList.add('hidden');
-      dom.overlayManual.classList.remove('hidden');
-      flight.exitSafePointerLock();
-    } else {
-      dom.overlayManual.classList.add('hidden');
-      if (!STATE.drydockOpen && !STATE.paused && dom.overlayMenu.classList.contains('hidden')) {
-        STATE.playing = true;
-        renderOnboardingTip();
-        flight.requestSafePointerLock();
-      }
-    }
+    audio.playSelectionTick(isOpen);
+    applyManualDOM(isOpen);
   }
   function openPauseMenu() {
-    if (STATE.paused) return;
-    STATE.paused = true;
-    STATE.playing = false;
-    STATE.miningActive = false;
-    document.getElementById('vol-master').value = Math.round(STATE.volumes.master * 100);
-    document.getElementById('vol-thrusters').value = Math.round(STATE.volumes.thrusters * 100);
-    document.getElementById('vol-sfx').value = Math.round(STATE.volumes.sfx * 100);
-    document.getElementById('vol-master-val').textContent = `${Math.round(STATE.volumes.master * 100)}%`;
-    document.getElementById('vol-thrusters-val').textContent = `${Math.round(STATE.volumes.thrusters * 100)}%`;
-    document.getElementById('vol-sfx-val').textContent = `${Math.round(STATE.volumes.sfx * 100)}%`;
-    dom.overlayPause.classList.remove('hidden');
-    flight.exitSafePointerLock();
+    if (!sessionMode.openPause()) return;
+    applyPauseOpenDOM();
   }
 
   function resumeFromPause() {
-    STATE.paused = false;
-    STATE.controlsOpen = false;
-    dom.overlayPause.classList.add('hidden');
-    dom.overlayControls.classList.add('hidden');
-    if (!STATE.drydockOpen && !STATE.manualOpen && dom.overlayMenu.classList.contains('hidden')) {
-      STATE.playing = true;
-      renderOnboardingTip();
-      flight.requestSafePointerLock();
-    }
+    if (!sessionMode.resumeFlight()) return;
+    applyResumeDOM();
   }
 
   function launchFlight() {
-    if (launchSpooling || STATE.launching) return;
+    if (launchSpooling || sessionMode.isLaunching()) return;
     audio.unlock();
 
     const rawInput = dom.inputCallsign.value.trim();
@@ -639,20 +675,15 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       }
 
       launchSpooling = false;
-      SCRATCH.launchStartPos.copy(camera.position);
-      SCRATCH.launchStartQuat.copy(camera.quaternion);
-      STATE.launching = true;
+      world.captureLaunchCameraPose();
       STATE.launchProgress = 0;
-      STATE.playing = false;
-      STATE.paused = false;
-      STATE.drydockOpen = false;
-      cinematicPhase = 'LAUNCH_TRANSITION';
+      sessionMode.beginLaunch();
 
       dom.hud.classList.remove('hud-dockside');
       dom.hud.classList.add('hud-hidden');
       dom.overlayMenu.classList.add('dock-exit');
       scheduleTimer(() => {
-        if (cinematicPhase === 'LAUNCH_TRANSITION' || STATE.playing) {
+        if (sessionMode.isLaunching() || sessionMode.isInSortie()) {
           dom.overlayMenu.classList.add('hidden');
           dom.overlayMenu.classList.remove('dock-exit');
         }
@@ -667,13 +698,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     launchSpooling = false;
     persistProfiles();
     world.resetToDrydock();
-    cinematicPhase = 'DOCKSIDE_ORBIT';
-    STATE.playing = false;
-    STATE.launching = false;
-    STATE.paused = false;
-    STATE.drydockOpen = false;
-    STATE.manualOpen = false;
-    STATE.miningActive = false;
+    sessionMode.abortToHangar();
     dom.commsTipCard.classList.add('hidden');
     document.getElementById('orion-advisory-banner')?.classList.add('hidden');
     dom.overlayPause.classList.add('hidden');
@@ -682,7 +707,6 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     dom.overlayControls.classList.add('hidden');
     triggerDockDeployment();
     refreshPilotUI();
-    flight.exitSafePointerLock();
   }
 
   function updateSonarList(list) {
@@ -703,18 +727,20 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     const wpForge = cacheWp('waypoint-forge', 'wp-forge-txt');
     const wpShip = cacheWp('waypoint-ship', 'wp-ship-txt');
     const wpMinerals = [
-      { ...cacheWp('waypoint-ore-0', 'wp-ore-txt-0'), ast: null, distOnScan: 0 },
-      { ...cacheWp('waypoint-ore-1', 'wp-ore-txt-1'), ast: null, distOnScan: 0 },
-      { ...cacheWp('waypoint-ore-2', 'wp-ore-txt-2'), ast: null, distOnScan: 0 },
-      { ...cacheWp('waypoint-ore-3', 'wp-ore-txt-3'), ast: null, distOnScan: 0 }
+      { ...cacheWp('waypoint-ore-0', 'wp-ore-txt-0'), astId: -1, position: new THREE.Vector3(), mineralType: 0, distOnScan: 0 },
+      { ...cacheWp('waypoint-ore-1', 'wp-ore-txt-1'), astId: -1, position: new THREE.Vector3(), mineralType: 0, distOnScan: 0 },
+      { ...cacheWp('waypoint-ore-2', 'wp-ore-txt-2'), astId: -1, position: new THREE.Vector3(), mineralType: 0, distOnScan: 0 },
+      { ...cacheWp('waypoint-ore-3', 'wp-ore-txt-3'), astId: -1, position: new THREE.Vector3(), mineralType: 0, distOnScan: 0 }
     ];
 
     const invCamQuat = new THREE.Quaternion();
     const invShipQuat = new THREE.Quaternion();
     const dockCamWorldQuat = new THREE.Quaternion();
     const dockCamWorldPos = new THREE.Vector3();
+    const showcaseOrePos = new THREE.Vector3();
     const sonarCandidates = [];
-    const localQueryBuf = [];
+    const sonarBatch = { slots: [], count: 0 };
+    const radarBatch = { slots: [], count: 0 };
     let lastScanHighlight = 0;
     let lastRadarPx = 0;
 
@@ -734,14 +760,10 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     function refreshSonarClusterTargets() {
       sonarCandidates.length = 0;
       const maxRange = Math.max(STATE.scannerRange, 180);
-      const list = world.queryLocalAsteroids
-        ? world.queryLocalAsteroids(shipGroup.position, maxRange, localQueryBuf)
-        : asteroids;
-      for (let i = 0; i < list.length; i++) {
-        const a = list[i];
-        if (a.respawnTimer > 0 || a.ore <= 0) continue;
-        const d = shipGroup.position.distanceTo(a.position);
-        if (d <= maxRange) sonarCandidates.push({ a, d, tier: a.mineralType });
+      world.sampleSonarTargets(shipGroup.position, maxRange, sonarBatch);
+      for (let i = 0; i < sonarBatch.count; i++) {
+        const s = sonarBatch.slots[i];
+        sonarCandidates.push({ s, d: s.dist, tier: s.mineralType });
       }
       sonarCandidates.sort((u, v) => {
         const uHigh = u.tier >= 1 ? u.tier + 10 : 0;
@@ -755,14 +777,16 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
         const cand = sonarCandidates[i];
         let tooClose = false;
         for (let j = 0; j < slotIdx; j++) {
-          if (wpMinerals[j].ast.position.distanceToSquared(cand.a.position) < 85 * 85) {
+          if (wpMinerals[j].position.distanceToSquared(cand.s.position) < 85 * 85) {
             tooClose = true;
             break;
           }
         }
         if (tooClose) continue;
         const slot = wpMinerals[slotIdx++];
-        slot.ast = cand.a;
+        slot.astId = cand.s.astId;
+        slot.position.copy(cand.s.position);
+        slot.mineralType = cand.s.mineralType;
         slot.distOnScan = cand.d;
         const col = cand.tier === 2 ? '#FCA311' : (cand.tier === 1 ? '#6cc8ff' : '#E5E5E5');
         slot.el.style.color = col;
@@ -770,13 +794,13 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
         if (dia) dia.style.borderColor = col;
       }
       for (let i = slotIdx; i < wpMinerals.length; i++) {
-        wpMinerals[i].ast = null;
+        wpMinerals[i].astId = -1;
         wpMinerals[i].el.style.opacity = '0';
       }
     }
 
     function projectWaypoint(wp, worldPos, label, dist, hidden, isDockShowcase = false) {
-      const activePlay = STATE.playing && !STATE.paused && !STATE.drydockOpen;
+      const activePlay = sessionMode.isFlightActive();
       if (hidden || (!activePlay && !isDockShowcase)) {
         wp.el.style.opacity = '0';
         return;
@@ -940,7 +964,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
         ctx.stroke();
       }
 
-      if (STATE.playing) {
+      if (sessionMode.isFlightActive()) {
         invShipQuat.copy(shipGroup.quaternion).invert();
         dockCamWorldPos.copy(shipGroup.position);
       } else {
@@ -950,28 +974,25 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       }
       const scanActive = STATE.scanHighlight > 0.01;
       const unitPx = Math.max(1.6, w * 0.013);
-      const radarList = world.queryLocalAsteroids
-        ? world.queryLocalAsteroids(dockCamWorldPos, radarRange, localQueryBuf)
-        : asteroids;
+      world.sampleRadarContacts(dockCamWorldPos, radarRange, radarBatch);
 
-      for (let i = 0; i < radarList.length; i++) {
-        const a = radarList[i];
-        if (a.respawnTimer > 0) continue;
-        SCRATCH.radarLocal.subVectors(a.position, dockCamWorldPos);
-        if (SCRATCH.radarLocal.lengthSq() > radarRange * radarRange) continue;
+      for (let i = 0; i < radarBatch.count; i++) {
+        const contact = radarBatch.slots[i];
+        SCRATCH.radarLocal.subVectors(contact.position, dockCamWorldPos);
+        const distSq = SCRATCH.radarLocal.lengthSq();
         SCRATCH.radarLocal.applyQuaternion(invShipQuat);
 
-        const isRich = a.mineralType >= 1;
-        const sonarRevealed = scanActive && (STATE.sonarRadius < 0 || a.position.distanceTo(dockCamWorldPos) <= STATE.sonarRadius);
+        const isRich = contact.mineralType >= 1;
+        const sonarRevealed = scanActive && (STATE.sonarRadius < 0 || distSq <= STATE.sonarRadius * STATE.sonarRadius);
         if (sonarRevealed && isRich) {
-          const col = a.mineralType === 2 ? '#FCA311' : '#6cc8ff';
+          const col = contact.mineralType === 2 ? '#FCA311' : '#6cc8ff';
           drawRadarTarget(
             ctx, cx, cy, maxR, radarRange,
             SCRATCH.radarLocal.x, SCRATCH.radarLocal.y, SCRATCH.radarLocal.z,
             false, col, 'rgba(252,163,17,0.42)', 'rgba(229,229,229,0.45)', unitPx * 1.15, false
           );
         } else {
-          const dotCol = a.mineralType === 2 ? 'rgba(252,163,17,0.68)' : 'rgba(229,229,229,0.45)';
+          const dotCol = contact.mineralType === 2 ? 'rgba(252,163,17,0.68)' : 'rgba(229,229,229,0.45)';
           drawRadarTarget(
             ctx, cx, cy, maxR, radarRange,
             SCRATCH.radarLocal.x, SCRATCH.radarLocal.y, SCRATCH.radarLocal.z,
@@ -1014,21 +1035,20 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       }
       lastScanHighlight = STATE.scanHighlight;
 
-      const isDockShowcase = cinematicPhase === 'DOCKSIDE_ORBIT' && !STATE.playing && !STATE.launching;
-      if (STATE.playing || isDockShowcase) renderRadar();
+      const isDockShowcase = sessionMode.isDockShowcase();
+      if (sessionMode.isFlightActive() || isDockShowcase) renderRadar();
 
       if (isDockShowcase) {
         projectWaypoint(wpForge, CONFIG.world.starForgePos, '◆ STAR-FORGE', dForge, false, true);
         const dShip = shipGroup.position.distanceTo(CONFIG.world.megashipPos);
         projectWaypoint(wpShip, CONFIG.world.megashipPos, 'TITAN-IX', dShip, false, true);
 
-        const heroAst = world.heroAsteroids?.[0];
-        if (heroAst && heroAst.ore > 0) {
-          const dAst = shipGroup.position.distanceTo(heroAst.position);
+        if (world.getShowcaseOrePosition(showcaseOrePos)) {
+          const dAst = shipGroup.position.distanceTo(showcaseOrePos);
           wpMinerals[0].el.style.color = '#00F5D4';
           const dia = wpMinerals[0].el.querySelector('.wp-diamond');
           if (dia) dia.style.borderColor = '#00F5D4';
-          projectWaypoint(wpMinerals[0], heroAst.position, 'ORE CLUSTER', dAst, false, true);
+          projectWaypoint(wpMinerals[0], showcaseOrePos, 'ORE CLUSTER', dAst, false, true);
         } else {
           wpMinerals[0].el.style.opacity = '0';
         }
@@ -1042,17 +1062,17 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       const dShip = shipGroup.position.distanceTo(CONFIG.world.megashipPos);
       projectWaypoint(wpShip, CONFIG.world.megashipPos, 'TITAN-IX', dShip, inShip || dShip < 90);
 
-      const showMinerals = STATE.playing && STATE.scanHighlight > 0.01;
+      const showMinerals = sessionMode.isFlightActive() && STATE.scanHighlight > 0.01;
       for (let i = 0; i < wpMinerals.length; i++) {
         const slot = wpMinerals[i];
-        if (!showMinerals || !slot.ast || slot.ast.respawnTimer > 0 || slot.ast.ore <= 0) {
+        if (!showMinerals || slot.astId < 0 || !world.isAsteroidActive(slot.astId)) {
           slot.el.style.opacity = '0';
           continue;
         }
-        const dAst = shipGroup.position.distanceTo(slot.ast.position);
+        const dAst = shipGroup.position.distanceTo(slot.position);
         const wavePassed = STATE.sonarRadius < 0 || dAst <= STATE.sonarRadius;
-        const mName = slot.ast.mineralType === 2 ? 'AETHER' : (slot.ast.mineralType === 1 ? 'HELIUM-3' : 'TITANIUM');
-        projectWaypoint(slot, slot.ast.position, mName, dAst, !wavePassed || dAst < 16);
+        const mName = slot.mineralType === 2 ? 'AETHER' : (slot.mineralType === 1 ? 'HELIUM-3' : 'TITANIUM');
+        projectWaypoint(slot, slot.position, mName, dAst, !wavePassed || dAst < 16);
       }
     }
 
@@ -1061,92 +1081,124 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
 
   function updateFrame(dt, { curSpd, isBoosting, bestAst, bestDist, dForge, inShip }) {
     dom.boostVignette.style.opacity = isBoosting ? '0.95' : '0';
-    if (STATE.scanHighlight <= 0) dom.sonarContacts.classList.remove('active');
-
-    document.getElementById('val-speed').textContent = `${curSpd.toFixed(1)} m/s`;
-    document.getElementById('val-mass').textContent = `${(STATE.currentMass || 10).toFixed(1)} t`;
-    document.getElementById('val-pos').textContent = `${Math.round(shipGroup.position.x)}, ${Math.round(shipGroup.position.y)}, ${Math.round(shipGroup.position.z)}`;
-
-    const shieldValEl = document.getElementById('val-shield');
-    const shieldBarEl = document.getElementById('bar-shield');
-    const shieldPct = (STATE.shield / Math.max(1, STATE.maxShield)) * 100;
-    if (shieldValEl) {
-      shieldValEl.textContent = `${Math.round(STATE.shield)} / ${STATE.maxShield}`;
-      shieldValEl.style.color = STATE.shield <= 0 ? '#FF2A54' : (STATE.shieldRegenerating ? '#FCA311' : '#00F5D4');
-    }
-    if (shieldBarEl) {
-      shieldBarEl.style.width = `${Math.max(0, Math.min(100, shieldPct))}%`;
-      shieldBarEl.classList.toggle('regen', Boolean(STATE.shieldRegenerating));
+    if (STATE.scanHighlight <= 0 && dom.sonarContacts.classList.contains('active')) {
+      dom.sonarContacts.classList.remove('active');
     }
 
-    document.getElementById('val-hull').textContent = `${Math.round(STATE.hull)} / ${STATE.maxHull}`;
-    document.getElementById('bar-hull').style.width = `${(STATE.hull / STATE.maxHull) * 100}%`;
+    setTextDirty('speed', hudEls.speed, `${curSpd.toFixed(1)} m/s`);
+    setTextDirty('mass', hudEls.mass, `${(STATE.currentMass || 10).toFixed(1)} t`);
+    setTextDirty(
+      'pos',
+      hudEls.pos,
+      `${Math.round(shipGroup.position.x)}, ${Math.round(shipGroup.position.y)}, ${Math.round(shipGroup.position.z)}`
+    );
+
+    const shieldPct = Math.max(0, Math.min(100, (STATE.shield / Math.max(1, STATE.maxShield)) * 100));
+    setTextDirty('shieldVal', hudEls.shieldVal, `${Math.round(STATE.shield)} / ${STATE.maxShield}`);
+    if (hudEls.shieldVal) {
+      const sCol = STATE.shield <= 0 ? '#FF2A54' : (STATE.shieldRegenerating ? '#FCA311' : '#00F5D4');
+      if (prevHud.sCol !== sCol) {
+        prevHud.sCol = sCol;
+        hudEls.shieldVal.style.color = sCol;
+      }
+    }
+    if (hudEls.shieldBar) {
+      setWidthDirty('shieldW', hudEls.shieldBar, `${shieldPct.toFixed(1)}%`);
+      hudEls.shieldBar.classList.toggle('regen', Boolean(STATE.shieldRegenerating));
+    }
+
+    setTextDirty('hullVal', hudEls.hullVal, `${Math.round(STATE.hull)} / ${STATE.maxHull}`);
+    setWidthDirty('hullW', hudEls.hullBar, `${((STATE.hull / Math.max(1, STATE.maxHull)) * 100).toFixed(1)}%`);
 
     // Animated digit roll-up for Credits counter
     if (Math.abs(STATE.credits - displayedCredits) > 0.4) {
       displayedCredits += (STATE.credits - displayedCredits) * Math.min(1, dt * 10);
-      document.getElementById('val-credits').textContent = `${Math.round(displayedCredits).toLocaleString()} CR`;
+      setTextDirty('credits', hudEls.credits, `${Math.round(displayedCredits).toLocaleString()} CR`);
     } else if (displayedCredits !== STATE.credits) {
       displayedCredits = STATE.credits;
-      document.getElementById('val-credits').textContent = `${STATE.credits.toLocaleString()} CR`;
+      setTextDirty('credits', hudEls.credits, `${STATE.credits.toLocaleString()} CR`);
     }
 
     // Curved Center-Flank Arcs: Reactor Capacitor % (Left) & Thermal Heat % (Right)
     const eFrac = Math.max(0, Math.min(1, STATE.energy / Math.max(1, STATE.maxEnergy)));
     const ePct = eFrac * 100;
-    const capValEl = document.getElementById('val-energy');
-    const capArcEl = document.getElementById('arc-cap-path');
-    capValEl.textContent = `${Math.round(ePct)}%`;
-    capValEl.style.color = ePct < 30 ? '#FCA311' : '#00F5D4';
-    if (capArcEl) {
-      capArcEl.style.strokeDashoffset = (ARC_FLANK_LEN * (1 - eFrac)).toFixed(2);
-      capArcEl.classList.toggle('low-cap', ePct < 30);
+    setTextDirty('eVal', hudEls.energyVal, `${Math.round(ePct)}%`);
+    if (hudEls.energyVal) {
+      const eCol = ePct < 30 ? '#FCA311' : '#00F5D4';
+      if (prevHud.eCol !== eCol) {
+        prevHud.eCol = eCol;
+        hudEls.energyVal.style.color = eCol;
+      }
+    }
+    if (hudEls.energyArc) {
+      const capOff = (ARC_FLANK_LEN * (1 - eFrac)).toFixed(2);
+      if (prevHud.capOff !== capOff) {
+        prevHud.capOff = capOff;
+        hudEls.energyArc.style.strokeDashoffset = capOff;
+      }
+      hudEls.energyArc.classList.toggle('low-cap', ePct < 30);
     }
 
     const heatPct = Math.max(0, Math.min(100, STATE.heat || 0));
     const heatFrac = heatPct / 100;
-    const heatValEl = document.getElementById('val-heat');
-    const heatArcEl = document.getElementById('arc-heat-path');
-    const ventAlertEl = document.getElementById('arc-vent-alert');
-    const ventEl = document.getElementById('val-vent-state');
-    heatValEl.textContent = STATE.thermalLockout ? `VENT ${STATE.thermalLockoutTimer.toFixed(1)}S` : `${Math.round(heatPct)}%`;
-    heatValEl.style.color = STATE.thermalLockout ? '#FF2A54' : (heatPct > 85 ? '#FCA311' : '#FFFFFF');
-    if (heatArcEl) {
-      heatArcEl.style.strokeDashoffset = (ARC_FLANK_LEN * (1 - heatFrac)).toFixed(2);
-      heatArcEl.classList.toggle('hot', STATE.thermalLockout || heatPct > 85);
+    const heatStr = STATE.thermalLockout ? `VENT ${STATE.thermalLockoutTimer.toFixed(1)}S` : `${Math.round(heatPct)}%`;
+    setTextDirty('hVal', hudEls.heatVal, heatStr);
+    if (hudEls.heatVal) {
+      const hCol = STATE.thermalLockout ? '#FF2A54' : (heatPct > 85 ? '#FCA311' : '#FFFFFF');
+      if (prevHud.hCol !== hCol) {
+        prevHud.hCol = hCol;
+        hudEls.heatVal.style.color = hCol;
+      }
     }
-    if (ventAlertEl) ventAlertEl.classList.toggle('active', Boolean(STATE.thermalLockout));
-    ventEl.textContent = STATE.thermalLockout ? 'LOCKED' : (heatPct > 85 ? 'WARN' : 'NOMINAL');
-    ventEl.style.color = STATE.thermalLockout ? '#FF2A54' : '#FCA311';
+    if (hudEls.heatArc) {
+      const heatOff = (ARC_FLANK_LEN * (1 - heatFrac)).toFixed(2);
+      if (prevHud.heatOff !== heatOff) {
+        prevHud.heatOff = heatOff;
+        hudEls.heatArc.style.strokeDashoffset = heatOff;
+      }
+      hudEls.heatArc.classList.toggle('hot', STATE.thermalLockout || heatPct > 85);
+    }
+    if (hudEls.ventAlert) hudEls.ventAlert.classList.toggle('active', Boolean(STATE.thermalLockout));
+    setTextDirty('ventState', hudEls.ventState, STATE.thermalLockout ? 'LOCKED' : (heatPct > 85 ? 'WARN' : 'NOMINAL'));
+    if (hudEls.ventState) {
+      const vCol = STATE.thermalLockout ? '#FF2A54' : '#FCA311';
+      if (prevHud.vCol !== vCol) {
+        prevHud.vCol = vCol;
+        hudEls.ventState.style.color = vCol;
+      }
+    }
 
-    const faEl = document.getElementById('val-fa');
-    faEl.textContent = STATE.flightAssist ? 'FA-ON' : 'FA-OFF';
-    faEl.style.color = STATE.flightAssist ? '#FCA311' : '#00F5D4';
+    setTextDirty('fa', hudEls.fa, STATE.flightAssist ? 'FA-ON' : 'FA-OFF');
+    if (hudEls.fa) {
+      const faCol = STATE.flightAssist ? '#FCA311' : '#00F5D4';
+      if (prevHud.faCol !== faCol) {
+        prevHud.faCol = faCol;
+        hudEls.fa.style.color = faCol;
+      }
+    }
 
-    const dockClrEl = document.getElementById('val-dock-clearance');
-    const forgeBannerEl = document.getElementById('forge-status');
-    const dockPromptEl = document.getElementById('dock-prompt-pill');
     const inDockRange = dForge <= CONFIG.world.dockMaxRange;
     const dockVelOk = curSpd < CONFIG.world.dockMaxSpeed;
     if (inDockRange && dockVelOk) {
-      dockClrEl.textContent = 'CLR OK';
-      dockClrEl.style.color = '#00F5D4';
-      forgeBannerEl.textContent = 'DOCK CLEARANCE GRANTED — PRESS [B]';
+      setTextDirty('dockClr', hudEls.dockClr, 'CLR OK');
+      if (hudEls.dockClr && prevHud.dCol !== '#00F5D4') { prevHud.dCol = '#00F5D4'; hudEls.dockClr.style.color = '#00F5D4'; }
+      setTextDirty('forgeBnr', hudEls.forgeBanner, 'DOCK CLEARANCE GRANTED — PRESS [B]');
     } else if (inDockRange) {
-      dockClrEl.textContent = `FAST >${CONFIG.world.dockMaxSpeed}`;
-      dockClrEl.style.color = '#FF2A54';
-      forgeBannerEl.textContent = `REDUCE SPEED < ${CONFIG.world.dockMaxSpeed} u/s TO DOCK`;
+      setTextDirty('dockClr', hudEls.dockClr, `FAST >${CONFIG.world.dockMaxSpeed}`);
+      if (hudEls.dockClr && prevHud.dCol !== '#FF2A54') { prevHud.dCol = '#FF2A54'; hudEls.dockClr.style.color = '#FF2A54'; }
+      setTextDirty('forgeBnr', hudEls.forgeBanner, `REDUCE SPEED < ${CONFIG.world.dockMaxSpeed} u/s TO DOCK`);
     } else {
-      dockClrEl.textContent = `>${CONFIG.world.dockMaxRange}M`;
-      dockClrEl.style.color = '#9aa7bd';
-      forgeBannerEl.textContent = `APPROACH <${CONFIG.world.dockMaxRange}M & <${CONFIG.world.dockMaxSpeed} u/s TO DOCK [B]`;
+      setTextDirty('dockClr', hudEls.dockClr, `>${CONFIG.world.dockMaxRange}M`);
+      if (hudEls.dockClr && prevHud.dCol !== '#9aa7bd') { prevHud.dCol = '#9aa7bd'; hudEls.dockClr.style.color = '#9aa7bd'; }
+      setTextDirty('forgeBnr', hudEls.forgeBanner, `APPROACH <${CONFIG.world.dockMaxRange}M & <${CONFIG.world.dockMaxSpeed} u/s TO DOCK [B]`);
     }
-    if (dockPromptEl) {
-      dockPromptEl.classList.toggle('visible', Boolean(STATE.playing && !STATE.drydockOpen && inDockRange && dockVelOk));
+    if (hudEls.dockPrompt) {
+      hudEls.dockPrompt.classList.toggle('visible', Boolean(sessionMode.isFlightActive() && inDockRange && dockVelOk));
     }
 
-    document.getElementById('val-boost').textContent = isBoosting ? 'BOOST' : (STATE.flightAssist ? 'CRUISE' : 'DRIFT');
-    document.getElementById('hud-fps').textContent = `${STATE.fps} FPS (${STATE.avgFrameMs.toFixed(0)}ms)`;
+    setTextDirty('boost', hudEls.boost, isBoosting ? 'BOOST' : (STATE.flightAssist ? 'CRUISE' : 'DRIFT'));
+    setTextDirty('fps', hudEls.fps, `${STATE.fps} FPS (${STATE.avgFrameMs.toFixed(0)}ms)`);
+
     const magTag = STATE.magnetarCycle?.phase === 'CALM' ? 'ABYSSAL MAGNETAR TRENCH • CALM 2X' : 'ABYSSAL MAGNETAR TRENCH • SURGE';
     const zoneLabel = inShip
       ? 'LEVIATHAN DERELICT GRAVEYARD // HULL'
@@ -1157,90 +1209,95 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
           : (STATE.currentRegion === 'DERELICT_GRAVEYARD'
             ? 'LEVIATHAN DERELICT GRAVEYARD'
             : (dForge < 95 ? 'CENTRAL ORBITAL STATION' : 'SHALLOW ASTEROID BELT'))));
-    document.getElementById('val-zone').textContent = zoneLabel;
+    setTextDirty('zone', hudEls.zone, zoneLabel);
 
     // Mining beam lock-on ring + distance attenuation efficiency readout
-    const lockRingEl = document.getElementById('mining-lock-ring');
-    const lockArcEl = document.getElementById('mining-lock-arc');
-    const effTagEl = document.getElementById('mining-eff-tag');
     const maxLaserReach = 65 + 10 * STATE.upgrades.laser + 55;
     if (bestAst && bestDist <= maxLaserReach) {
       const atten = computeMiningDistanceAttenuation(bestDist, STATE.upgrades.laser);
       const effPct = Math.round(atten * 100);
-      if (lockRingEl) lockRingEl.classList.add('active');
-      if (lockArcEl) {
-        lockArcEl.style.strokeDashoffset = (LOCK_RING_LEN * (1 - atten)).toFixed(1);
-        lockArcEl.style.stroke = effPct < 100 ? '#FCA311' : '#00F5D4';
+      if (hudEls.lockRing) hudEls.lockRing.classList.add('active');
+      if (hudEls.lockArc) {
+        const lOff = (LOCK_RING_LEN * (1 - atten)).toFixed(1);
+        if (prevHud.lOff !== lOff) { prevHud.lOff = lOff; hudEls.lockArc.style.strokeDashoffset = lOff; }
+        const lCol = effPct < 100 ? '#FCA311' : '#00F5D4';
+        if (prevHud.lCol !== lCol) { prevHud.lCol = lCol; hudEls.lockArc.style.stroke = lCol; }
       }
-      if (effTagEl) {
-        effTagEl.classList.add('active');
-        effTagEl.textContent = `EFF ${effPct}% • ${Math.round(bestDist)}M`;
-        effTagEl.style.color = effPct < 100 ? '#FCA311' : '#00F5D4';
-        effTagEl.style.borderColor = effPct < 100 ? 'rgba(252,163,17,0.55)' : 'rgba(0,245,212,0.55)';
+      if (hudEls.effTag) {
+        hudEls.effTag.classList.add('active');
+        setTextDirty('effTag', hudEls.effTag, `EFF ${effPct}% • ${Math.round(bestDist)}M`);
+        const tCol = effPct < 100 ? '#FCA311' : '#00F5D4';
+        if (prevHud.tCol !== tCol) {
+          prevHud.tCol = tCol;
+          hudEls.effTag.style.color = tCol;
+          hudEls.effTag.style.borderColor = effPct < 100 ? 'rgba(252,163,17,0.55)' : 'rgba(0,245,212,0.55)';
+        }
       }
-      document.getElementById('target-name').textContent = `${MINERAL_TYPES[bestAst.mineralType].name.toUpperCase()} VEIN`;
-      document.getElementById('target-dist').textContent = `${Math.round(bestDist)} m`;
-      document.getElementById('target-sub').textContent = `Purity: ${Math.max(0, Math.round((bestAst.ore / bestAst.maxOre) * 100))}% • Eff ${effPct}% • Hold [F]/LMB`;
+      setTextDirty('tName', hudEls.targetName, `${MINERAL_TYPES[bestAst.mineralType].name.toUpperCase()} VEIN`);
+      setTextDirty('tDist', hudEls.targetDist, `${Math.round(bestDist)} m`);
+      setTextDirty('tSub', hudEls.targetSub, `Purity: ${Math.max(0, Math.round((bestAst.ore / bestAst.maxOre) * 100))}% • Eff ${effPct}% • Hold [F]/LMB`);
     } else {
-      if (lockRingEl) lockRingEl.classList.remove('active');
-      if (effTagEl) effTagEl.classList.remove('active');
+      if (hudEls.lockRing) hudEls.lockRing.classList.remove('active');
+      if (hudEls.effTag) hudEls.effTag.classList.remove('active');
       if (bestAst) {
-        document.getElementById('target-name').textContent = `${MINERAL_TYPES[bestAst.mineralType].name.toUpperCase()} VEIN`;
-        document.getElementById('target-dist').textContent = `${Math.round(bestDist)} m`;
-        document.getElementById('target-sub').textContent = `Out of beam range (${maxLaserReach}m) • Close distance`;
+        setTextDirty('tName', hudEls.targetName, `${MINERAL_TYPES[bestAst.mineralType].name.toUpperCase()} VEIN`);
+        setTextDirty('tDist', hudEls.targetDist, `${Math.round(bestDist)} m`);
+        setTextDirty('tSub', hudEls.targetSub, `Out of beam range (${maxLaserReach}m) • Close distance`);
       } else {
-        document.getElementById('target-name').textContent = dForge < 110 ? 'STAR-FORGE ORBITAL RING' : 'NO LOCK';
-        document.getElementById('target-dist').textContent = dForge < 110 ? `${Math.round(dForge)} m` : '-- m';
-        document.getElementById('target-sub').textContent = 'Hold [F] or LMB to mine • [TAB] Sonar Scan';
+        setTextDirty('tName', hudEls.targetName, dForge < 110 ? 'STAR-FORGE ORBITAL RING' : 'NO LOCK');
+        setTextDirty('tDist', hudEls.targetDist, dForge < 110 ? `${Math.round(dForge)} m` : '-- m');
+        setTextDirty('tSub', hudEls.targetSub, 'Hold [F] to mine • [LMB/C] Pulse • [TAB] Sonar');
       }
     }
 
-    if (curSpd > 1.2) {
-      SCRATCH.invQuat.copy(shipGroup.quaternion).invert();
-      SCRATCH.velLocal.copy(STATE.velocity).applyQuaternion(SCRATCH.invQuat);
-      const pg = document.getElementById('prograde-marker');
-      if (SCRATCH.velLocal.z < -0.5) {
-        const px = (SCRATCH.velLocal.x / -SCRATCH.velLocal.z) * 180;
-        const py = (-SCRATCH.velLocal.y / -SCRATCH.velLocal.z) * 180;
-        pg.style.opacity = '0.88';
-        pg.style.transform = `translate(calc(-50% + ${Math.max(-150, Math.min(150, px))}px), calc(-50% + ${Math.max(-110, Math.min(110, py))}px))`;
-      } else pg.style.opacity = '0.2';
-    } else {
-      document.getElementById('prograde-marker').style.opacity = '0';
+    if (hudEls.prograde) {
+      if (curSpd > 1.2) {
+        SCRATCH.invQuat.copy(shipGroup.quaternion).invert();
+        SCRATCH.velLocal.copy(STATE.velocity).applyQuaternion(SCRATCH.invQuat);
+        if (SCRATCH.velLocal.z < -0.5) {
+          const px = (SCRATCH.velLocal.x / -SCRATCH.velLocal.z) * 180;
+          const py = (-SCRATCH.velLocal.y / -SCRATCH.velLocal.z) * 180;
+          hudEls.prograde.style.opacity = '0.88';
+          hudEls.prograde.style.transform = `translate(calc(-50% + ${Math.max(-150, Math.min(150, px))}px), calc(-50% + ${Math.max(-110, Math.min(110, py))}px))`;
+        } else hudEls.prograde.style.opacity = '0.2';
+      } else {
+        hudEls.prograde.style.opacity = '0';
+      }
     }
 
-    document.getElementById('roll-ring').style.transform = `translate(-50%, -50%) rotate(${(-STATE.angVel.z * 14).toFixed(1)}deg)`;
+    if (hudEls.rollRing) {
+      hudEls.rollRing.style.transform = `translate(-50%, -50%) rotate(${(-STATE.angVel.z * 14).toFixed(1)}deg)`;
+    }
 
     // Directional Threat Indicator & Active Drone Target Lock Bracket
-    const threatEl = document.getElementById('threat-indicator');
-    if (threatEl) {
-      const showThreat = Boolean(STATE.playing && STATE.droneThreatActive);
-      threatEl.classList.toggle('active', showThreat);
+    const flightActive = sessionMode.isFlightActive();
+    if (hudEls.threatInd) {
+      const showThreat = Boolean(flightActive && STATE.droneThreatActive);
+      hudEls.threatInd.classList.toggle('active', showThreat);
       if (showThreat) {
         const deg = (STATE.droneThreatAngle * 180) / Math.PI;
-        threatEl.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
+        hudEls.threatInd.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
       }
     }
 
-    const bracketEl = document.getElementById('drone-target-bracket');
-    if (bracketEl) {
-      const info = STATE.playing ? STATE.lockedDroneInfo : null;
+    if (hudEls.droneBracket) {
+      const info = flightActive ? STATE.lockedDroneInfo : null;
       if (info) {
         SCRATCH.wpProj.copy(info.pos).project(camera);
         if (SCRATCH.wpProj.z < 1) {
           const sx = (SCRATCH.wpProj.x * 0.5 + 0.5) * window.innerWidth;
           const sy = (-SCRATCH.wpProj.y * 0.5 + 0.5) * window.innerHeight;
           const hpPct = Math.max(0, Math.round((info.hp / Math.max(1, info.maxHp)) * 100));
-          bracketEl.style.left = `${sx.toFixed(1)}px`;
-          bracketEl.style.top = `${sy.toFixed(1)}px`;
-          bracketEl.style.opacity = '1';
-          document.getElementById('drone-lock-label').textContent = `DRONE • ${Math.round(info.dist)}M • ${hpPct}%`;
-          document.getElementById('drone-hp-fill').style.width = `${hpPct}%`;
+          hudEls.droneBracket.style.left = `${sx.toFixed(1)}px`;
+          hudEls.droneBracket.style.top = `${sy.toFixed(1)}px`;
+          hudEls.droneBracket.style.opacity = '1';
+          setTextDirty('droneLbl', hudEls.droneLockLbl, `DRONE • ${Math.round(info.dist)}M • ${hpPct}%`);
+          setWidthDirty('droneHpW', hudEls.droneHpFill, `${hpPct}%`);
         } else {
-          bracketEl.style.opacity = '0';
+          hudEls.droneBracket.style.opacity = '0';
         }
       } else {
-        bracketEl.style.opacity = '0';
+        hudEls.droneBracket.style.opacity = '0';
       }
     }
 
@@ -1250,16 +1307,14 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       STATE.damageFlash = Math.max(0, STATE.damageFlash - dt * 2.2);
       dom.damageFlash.style.opacity = String(STATE.damageFlash);
     }
-    if (!STATE.tourCompleted && STATE.playing) {
+    if (!STATE.tourCompleted && sessionMode.isFlightActive()) {
       const pct = Math.round(getOnboardingStepProgress() * 100);
-      const fillEl = document.getElementById('tip-progress-fill');
-      const pctEl = document.getElementById('tip-pct-lbl');
-      if (fillEl) fillEl.style.width = `${pct}%`;
-      if (pctEl) pctEl.textContent = `PROGRESS ${pct}%`;
+      setWidthDirty('tipW', hudEls.tipFill, `${pct}%`);
+      setTextDirty('tipPct', hudEls.tipPctLbl, `PROGRESS ${pct}%`);
     }
     if (advisoryTimer > 0) {
       advisoryTimer -= dt;
-      if (advisoryTimer <= 0) document.getElementById('orion-advisory-banner')?.classList.add('hidden');
+      if (advisoryTimer <= 0) hudEls.advisoryBanner?.classList.add('hidden');
     }
     if (toastTimer > 0) {
       toastTimer -= dt;
@@ -1299,7 +1354,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       renderOnboardingTip();
     } else if (type === 'hudUpdate') {
       updateHudCargoAndForge();
-      if (STATE.drydockOpen) refreshDrydockUI();
+      if (sessionMode.isDrydockOpen()) refreshDrydockUI();
     } else if (type === 'qualityChanged') {
       syncQualityUI(payload.label);
     } else if (type === 'profileLoaded') {
@@ -1343,14 +1398,14 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
 
   // Blackout / Reboot Intro Skip Listeners & Drydock Tab Hotkeys (1-5)
   const onIntroKeyDown = (e) => {
-    if (cinematicPhase === 'BOOT_BLACKOUT' || cinematicPhase === 'ORION_REBOOT') {
+    if (sessionMode.isBootSequence()) {
       if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         skipIntro();
       }
       return;
     }
-    if (STATE.drydockOpen && !isCallsignFocused()) {
+    if (sessionMode.isDrydockOpen() && !isCallsignFocused()) {
       const idx = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].indexOf(e.code);
       if (idx !== -1) {
         e.preventDefault();
@@ -1531,12 +1586,10 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   document.getElementById('btn-menu').addEventListener('click', openPauseMenu);
   document.getElementById('btn-pause-resume').addEventListener('click', resumeFromPause);
   document.getElementById('btn-pause-controls').addEventListener('click', () => {
-    STATE.controlsOpen = true;
-    dom.overlayControls.classList.remove('hidden');
+    if (sessionMode.openControls()) dom.overlayControls.classList.remove('hidden');
   });
   document.getElementById('btn-close-controls').addEventListener('click', () => {
-    STATE.controlsOpen = false;
-    dom.overlayControls.classList.add('hidden');
+    if (sessionMode.closeControls()) dom.overlayControls.classList.add('hidden');
   });
   document.getElementById('btn-pause-mainmenu').addEventListener('click', returnToMainMenu);
 
@@ -1565,18 +1618,15 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   }
 
   function handleEscape() {
-    if (STATE.controlsOpen) {
-      STATE.controlsOpen = false;
-      dom.overlayControls.classList.add('hidden');
-    } else if (STATE.manualOpen) {
-      toggleFieldManual(false);
-    } else if (STATE.drydockOpen) {
-      closeDrydock();
-    } else if (STATE.paused) {
-      resumeFromPause();
-    } else if (STATE.playing) {
-      openPauseMenu();
-    }
+    const action = sessionMode.handleEscape();
+    if (action === 'close_controls') dom.overlayControls.classList.add('hidden');
+    else if (action === 'close_manual') {
+      audio.unlock();
+      audio.playSelectionTick(false);
+      applyManualDOM(false);
+    } else if (action === 'close_drydock') applyDrydockClosedDOM();
+    else if (action === 'resume_flight') applyResumeDOM();
+    else if (action === 'open_pause') applyPauseOpenDOM();
   }
 
   function showHud() {
@@ -1598,8 +1648,6 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   return {
     startIntroSequence,
     skipIntro,
-    setCinematicPhase,
-    getCinematicPhase,
     showToast,
     syncAudioButtons,
     toggleAudioMute,

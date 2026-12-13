@@ -1,4 +1,5 @@
 import { STATE } from '../state/gameState.js';
+import { sessionMode } from '../state/sessionMode.js';
 
 export class ProceduralAudioEngine {
   constructor() {
@@ -251,21 +252,30 @@ export class ProceduralAudioEngine {
   updateContinuous(speedRatio, boosting, mining, extracting, magnetarShear = 0) {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
+    const menuDuck = sessionMode.shouldDuckAudio() ? 0.52 : 1.0;
+
     const freq = 38 + speedRatio * 42 + (boosting ? 34 : 0);
     const cutoff = 95 + speedRatio * 290 + (boosting ? 320 : 0);
     this.sawOsc.frequency.setTargetAtTime(freq, now, 0.08);
     this.thrusterFilter.frequency.setTargetAtTime(cutoff, now, 0.08);
-    this.sawGain.gain.setTargetAtTime(0.06 + speedRatio * 0.14 + (boosting ? 0.12 : 0), now, 0.08);
-    this.brownGain.gain.setTargetAtTime(0.12 + speedRatio * 0.24 + (boosting ? 0.18 : 0), now, 0.08);
+    this.sawGain.gain.setTargetAtTime((0.06 + speedRatio * 0.14 + (boosting ? 0.12 : 0)) * menuDuck, now, 0.08);
+    this.brownGain.gain.setTargetAtTime((0.12 + speedRatio * 0.24 + (boosting ? 0.18 : 0)) * menuDuck, now, 0.08);
 
     this.laserHarmGain.gain.setTargetAtTime(mining ? (extracting ? 0.14 : 0.08) : 0, now, 0.04);
     this.laserOsc1.frequency.setTargetAtTime(extracting ? 360 : 300, now, 0.05);
     this.laserOsc2.frequency.setTargetAtTime(extracting ? 720 : 600, now, 0.05);
     this.crackleGain.gain.setTargetAtTime(mining && extracting ? 0.18 : 0, now, 0.04);
 
+    if (this.droneFilter && this.droneLfo && this.droneGain) {
+      const threat = sessionMode.isFlightActive() && STATE.droneThreatActive ? 1.0 : 0.0;
+      this.droneFilter.frequency.setTargetAtTime(185 + threat * 225, now, 0.25);
+      this.droneLfo.frequency.setTargetAtTime(0.18 + threat * 1.65, now, 0.25);
+      this.droneGain.gain.setTargetAtTime((0.045 + threat * 0.032) * menuDuck, now, 0.2);
+    }
+
     if (this.magGain && this.magOsc1 && this.magOsc2 && this.magFilter && this.magLfo) {
       const shear = Math.max(0, Math.min(1, magnetarShear));
-      const targetMagGain = shear > 0.005 ? 0.03 + shear * 0.13 : 0;
+      const targetMagGain = (shear > 0.005 ? 0.03 + shear * 0.13 : 0) * menuDuck;
       this.magGain.gain.setTargetAtTime(targetMagGain, now, 0.12);
       this.magOsc1.frequency.setTargetAtTime(52 + shear * 24, now, 0.12);
       this.magOsc2.frequency.setTargetAtTime(104 + shear * 48, now, 0.12);

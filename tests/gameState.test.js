@@ -1,4 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as THREE from 'three';
+import {
+  createSessionMode,
+  SESSION_PHASES,
+  SESSION_OVERLAYS
+} from '../src/state/sessionMode.js';
+import {
+  resolveSphereContacts,
+  resolveRingBreachContacts,
+  resolveObbStrutContacts,
+  checkSphereListHit
+} from '../src/engine/worldGeometry.js';
 import {
   CONFIG,
   SHIP_CLASSES,
@@ -773,6 +785,169 @@ describe('Astrolith gameState core logic', () => {
       executeEmergencyRecovery();
       expect(STATE.safeSorties).toBe(0);
       expect(getContractStreakMultiplier()).toBe(1.0);
+    });
+  });
+
+  describe('SessionMode State Machine & Escape Unwinding', () => {
+    it('enforces valid phase progression, mutually exclusive overlays, and Escape precedence', () => {
+      const sm = createSessionMode();
+      const events = [];
+      const unsub = sm.subscribe((ev) => events.push(ev));
+
+      expect(sm.getPhase()).toBe(SESSION_PHASES.BOOT_BLACKOUT);
+      expect(sm.isBootSequence()).toBe(true);
+      expect(sm.isFlightActive()).toBe(false);
+
+      // Cannot jump directly into overlays or launch from boot
+      expect(sm.beginLaunch()).toBe(false);
+      expect(sm.openDrydock()).toBe(false);
+      expect(sm.handleEscape()).toBe('ignored');
+
+      expect(sm.enterOrionReboot()).toBe(true);
+      expect(sm.getPhase()).toBe(SESSION_PHASES.ORION_REBOOT);
+      expect(sm.enterDocksideOrbit()).toBe(true);
+      expect(sm.isDockShowcase()).toBe(true);
+      expect(sm.beginLaunch()).toBe(true);
+      expect(sm.isLaunching()).toBe(true);
+      expect(sm.completeLaunch()).toBe(true);
+
+      expect(sm.getPhase()).toBe(SESSION_PHASES.ACTIVE_FLIGHT);
+      expect(sm.isFlightActive()).toBe(true);
+      expect(sm.shouldDuckAudio()).toBe(false);
+
+      // Escape during flight opens pause; opening controls then pressing Escape unwinds cleanly
+      expect(sm.handleEscape()).toBe('open_pause');
+      expect(sm.isPauseOpen()).toBe(true);
+      expect(sm.isFlightActive()).toBe(false);
+      expect(sm.shouldDuckAudio()).toBe(true);
+      expect(sm.openDrydock()).toBe(false); // cannot stack drydock over pause
+
+      expect(sm.openControls()).toBe(true);
+      expect(sm.isControlsOpen()).toBe(true);
+      expect(sm.handleEscape()).toBe('close_controls');
+      expect(sm.isPauseOpen()).toBe(true);
+      expect(sm.isControlsOpen()).toBe(false);
+      expect(sm.handleEscape()).toBe('resume_flight');
+      expect(sm.isFlightActive()).toBe(true);
+
+      // Drydock camera mode + Escape unwind + Manual restrictions
+      expect(sm.openDrydock()).toBe(true);
+      expect(sm.getCameraStageMode()).toBe('DRYDOCK_INSPECT');
+      expect(sm.toggleManual(true)).toBe(false); // blocked while docked in drydock
+      expect(sm.handleEscape()).toBe('close_drydock');
+      expect(sm.getCameraStageMode()).toBe(SESSION_PHASES.ACTIVE_FLIGHT);
+
+      expect(sm.toggleManual(true)).toBe(true);
+      expect(sm.isManualOpen()).toBe(true);
+      expect(sm.handleEscape()).toBe('close_manual');
+      expect(sm.isFlightActive()).toBe(true);
+
+      // Verify transition notification metadata
+      const pauseEvent = events.find((e) => e.reason === 'open_pause');
+      expect(pauseEvent.wasFlightActive).toBe(true);
+      expect(pauseEvent.flightActive).toBe(false);
+      expect(pauseEvent.overlay).toBe(SESSION_OVERLAYS.PAUSE);
+
+      unsub();
+      expect(sm.abortToHangar()).toBe(true);
+      expect(sm.isDockShowcase()).toBe(true);
+      expect(sm.getOverlay()).toBe(SESSION_OVERLAYS.NONE);
+    });
+  });
+
+  describe('WorldStage Geometry Contact Primitives', () => {
+    it('resolves elastic sphere impacts, TITAN-IX ring breach windows, Star-Forge OBB struts, and spatial hits', () => {
+      const pos = new THREE.Vector3(0, 0, 12);
+      const vel = new THREE.Vector3(0, 0, -20);
+      const toCenterScratch = new THREE.Vector3();
+      const impacts = [];
+
+      const astHits = resolveSphereContacts({
+        position: pos,
+        velocity: vel,
+        shipRadius: 2.2,
+        bounceFactor: 1.45,
+        candidates: [
+          { position: new THREE.Vector3(0, 0, 0), radius: 11, respawnTimer: 0 },
+          { position: new THREE.Vector3(0, 0, 12), radius: 5, respawnTimer: 2.0 } // respawning, ignored
+        ],
+        toCenterScratch,
+        onImpact: (n, spd) => impacts.push({ z: n.z, spd })
+      });
+
+      expect(astHits).toBe(1);
+      expect(pos.z).toBeCloseTo(13.24, 2);
+      expect(vel.z).toBeGreaterThan(0); // reflected back
+      expect(impacts[0].spd).toBeCloseTo(20, 4);
+
+      // TITAN-IX torus ring collision: inside solid ring bounces, inside angular breach window passes cleanly
+      const idMat = new THREE.Matrix4();
+      const breachRing = [{ z: 0, halfThick: 4, innerR: 20, outerR: 28, breachCenter: 0, breachHalf: 0.4 }];
+      const shipInSolid = new THREE.Vector3(-24, 0, 0); // theta = pi (away from breach at 0)
+      const velInSolid = new THREE.Vector3(10, 0, 0);
+      const solidHits = resolveRingBreachContacts({
+        position: shipInSolid,
+        velocity: velInSolid,
+        shipRadius: 2.2,
+        bounceFactor: 1.45,
+        ringColliders: breachRing,
+        invMatrix: idMat,
+        worldMatrix: idMat,
+        localShipScratch: new THREE.Vector3(),
+        localNormalScratch: new THREE.Vector3(),
+        worldNormalScratch: new THREE.Vector3(),
+        onImpact: null
+      });
+      expect(solidHits).toBe(1);
+
+      const shipInBreach = new THREE.Vector3(24, 0, 0); // theta = 0 (inside breachCenter=0 window)
+      const velInBreach = new THREE.Vector3(-10, 0, 0);
+      const breachHits = resolveRingBreachContacts({
+        position: shipInBreach,
+        velocity: velInBreach,
+        shipRadius: 2.2,
+        bounceFactor: 1.45,
+        ringColliders: breachRing,
+        invMatrix: idMat,
+        worldMatrix: idMat,
+        localShipScratch: new THREE.Vector3(),
+        localNormalScratch: new THREE.Vector3(),
+        worldNormalScratch: new THREE.Vector3(),
+        onImpact: null
+      });
+      expect(breachHits).toBe(0);
+
+      // Star-Forge OBB strut collision & active asteroid hit detection
+      const strutPos = new THREE.Vector3(0, 3.2, 0);
+      const strutVel = new THREE.Vector3(0, -14, 0);
+      const strutHits = resolveObbStrutContacts({
+        position: strutPos,
+        velocity: strutVel,
+        shipRadius: 2.2,
+        bounceFactor: 1.45,
+        strutColliders: [{ cx: 0, cy: 0, cz: 0, rotZ: 0, halfX: 5, halfY: 2, halfZ: 2 }],
+        invMatrix: idMat,
+        worldMatrix: idMat,
+        localShipScratch: new THREE.Vector3(),
+        localBoxPtScratch: new THREE.Vector3(),
+        localClosestScratch: new THREE.Vector3(),
+        localNormalScratch: new THREE.Vector3(),
+        worldNormalScratch: new THREE.Vector3(),
+        onImpact: null
+      });
+      expect(strutHits).toBe(1);
+      expect(strutVel.y).toBeGreaterThan(0);
+
+      const hit = checkSphereListHit(
+        new THREE.Vector3(10, 0, 0),
+        [
+          { position: new THREE.Vector3(10, 0, 0), radius: 2, respawnTimer: 1.5 },
+          { position: new THREE.Vector3(11.5, 0, 0), radius: 1.5, respawnTimer: 0 }
+        ],
+        0.5
+      );
+      expect(hit).toBeTruthy();
+      expect(hit.radius).toBe(1.5);
     });
   });
 });

@@ -14,30 +14,19 @@ import {
   executeEmergencyRecovery,
   emitStateChange
 } from '../state/gameState.js';
+import { sessionMode } from '../state/sessionMode.js';
 
-export function createFlightController({ world, audio, callbacks }) {
+export function createFlightController({ world, canvas, audio, callbacks }) {
   const {
-    canvas,
     camera,
     shipGroup,
-    cockpitRig,
-    shipExterior,
-    asteroids,
-    megashipGroup,
-    megashipInvMatrix,
-    shipRingColliders,
-    starForgeGroup,
-    starForgeInvMatrix,
-    forgeStrutColliders,
-    queryNeighborAsteroids,
+    resolveHullContacts,
+    resetShipToDockBay,
     triggerArcDischargeVisual
   } = world;
   const cleanupFns = [];
-  const collisionAstBuffer = [];
   const arcOriginScratch = new THREE.Vector3();
   const magSwirlScratch = new THREE.Vector3();
-  const localBoxPt = new THREE.Vector3();
-  const localClosest = new THREE.Vector3();
   let arcHazardTimer = 3.5;
   let thermalAlarmCooldown = 0;
   let handlersRef = null;
@@ -71,118 +60,18 @@ export function createFlightController({ world, audio, callbacks }) {
   }
 
   function resolveWorldCollisions(dt) {
-    const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
-    const R = CONFIG.physics.shipRadius;
-    const bounceFactor = 1 + CONFIG.physics.restitution;
+    resolveHullContacts({
+      shipRadius: CONFIG.physics.shipRadius,
+      restitution: CONFIG.physics.restitution,
+      velocity: STATE.velocity,
+      onImpact: applyElasticImpact
+    });
 
-    // 1. Asteroid bounding-sphere elastic collisions (3x3x3 spatial hash query)
-    const nearbyAsts = queryNeighborAsteroids
-      ? queryNeighborAsteroids(shipGroup.position, collisionAstBuffer)
-      : asteroids;
-    for (let i = 0; i < nearbyAsts.length; i++) {
-      const a = nearbyAsts[i];
-      if (a.respawnTimer > 0) continue;
-      SCRATCH.toCenter.subVectors(shipGroup.position, a.position);
-      const dist = SCRATCH.toCenter.length();
-      const minD = a.radius + R;
-      if (dist < minD && dist > 0.0001) {
-        SCRATCH.toCenter.divideScalar(dist);
-        shipGroup.position.copy(a.position).addScaledVector(SCRATCH.toCenter, minD + 0.04);
-        const vn = STATE.velocity.dot(SCRATCH.toCenter);
-        if (vn < 0) {
-          const impact = -vn;
-          STATE.velocity.addScaledVector(SCRATCH.toCenter, -bounceFactor * vn);
-          applyElasticImpact(SCRATCH.toCenter, impact);
-        }
-      }
-    }
-
-    // 2. TITAN-IX Derelict Megaship hull rib collisions
-    SCRATCH.localShip.copy(shipGroup.position).applyMatrix4(megashipInvMatrix);
-    if (Math.abs(SCRATCH.localShip.z) < 236 && SCRATCH.localShip.length() < 90) {
-      const radXY = Math.hypot(SCRATCH.localShip.x, SCRATCH.localShip.y);
-      const theta = Math.atan2(SCRATCH.localShip.y, SCRATCH.localShip.x);
-      const normTheta = theta < 0 ? theta + Math.PI * 2 : theta;
-
-      for (let i = 0; i < shipRingColliders.length; i++) {
-        const rc = shipRingColliders[i];
-        if (Math.abs(SCRATCH.localShip.z - rc.z) < rc.halfThick + R) {
-          let inBreach = false;
-          if (rc.breachCenter > -10) {
-            let diff = Math.abs(normTheta - rc.breachCenter);
-            if (diff > Math.PI) diff = Math.PI * 2 - diff;
-            if (diff < rc.breachHalf) inBreach = true;
-          }
-          if (!inBreach && radXY > rc.innerR - R && radXY < rc.outerR + R) {
-            const midR = (rc.innerR + rc.outerR) * 0.5;
-            const push = radXY < midR ? (rc.innerR - R) / Math.max(radXY, 0.01) : (rc.outerR + R) / Math.max(radXY, 0.01);
-            SCRATCH.localNormal.set(
-              (radXY < midR ? -1 : 1) * SCRATCH.localShip.x / Math.max(radXY, 0.01),
-              (radXY < midR ? -1 : 1) * SCRATCH.localShip.y / Math.max(radXY, 0.01),
-              0
-            );
-            SCRATCH.localShip.x *= push;
-            SCRATCH.localShip.y *= push;
-            shipGroup.position.copy(SCRATCH.localShip).applyMatrix4(megashipGroup.matrixWorld);
-            SCRATCH.worldNormal.copy(SCRATCH.localNormal).transformDirection(megashipGroup.matrixWorld);
-            const vn = STATE.velocity.dot(SCRATCH.worldNormal);
-            if (vn < 0) {
-              const impact = -vn;
-              STATE.velocity.addScaledVector(SCRATCH.worldNormal, -bounceFactor * vn);
-              applyElasticImpact(SCRATCH.worldNormal, impact);
-            }
-          }
-        }
-      }
-    }
-
-    // 3. Star-Forge Orbital Ring Strut OBB collisions (keeps open center bay clear for docking)
-    if (starForgeInvMatrix && forgeStrutColliders && shipGroup.position.distanceTo(CONFIG.world.starForgePos) < 58) {
-      SCRATCH.localShip.copy(shipGroup.position).applyMatrix4(starForgeInvMatrix);
-      for (let i = 0; i < forgeStrutColliders.length; i++) {
-        const s = forgeStrutColliders[i];
-        const dx = SCRATCH.localShip.x - s.cx;
-        const dy = SCRATCH.localShip.y - s.cy;
-        const dz = SCRATCH.localShip.z - s.cz;
-        const cosR = Math.cos(-s.rotZ);
-        const sinR = Math.sin(-s.rotZ);
-        localBoxPt.set(dx * cosR - dy * sinR, dx * sinR + dy * cosR, dz);
-        localClosest.set(
-          Math.max(-s.halfX, Math.min(s.halfX, localBoxPt.x)),
-          Math.max(-s.halfY, Math.min(s.halfY, localBoxPt.y)),
-          Math.max(-s.halfZ, Math.min(s.halfZ, localBoxPt.z))
-        );
-        const ex = localBoxPt.x - localClosest.x;
-        const ey = localBoxPt.y - localClosest.y;
-        const ez = localBoxPt.z - localClosest.z;
-        const distSq = ex * ex + ey * ey + ez * ez;
-        if (distSq < R * R && distSq > 1e-6) {
-          const dist = Math.sqrt(distSq);
-          const nxL = ex / dist;
-          const nyL = ey / dist;
-          const nzL = ez / dist;
-          const cosF = Math.cos(s.rotZ);
-          const sinF = Math.sin(s.rotZ);
-          SCRATCH.localNormal.set(nxL * cosF - nyL * sinF, nxL * sinF + nyL * cosF, nzL).normalize();
-          SCRATCH.localShip.addScaledVector(SCRATCH.localNormal, R - dist + 0.05);
-          shipGroup.position.copy(SCRATCH.localShip).applyMatrix4(starForgeGroup.matrixWorld);
-          SCRATCH.worldNormal.copy(SCRATCH.localNormal).transformDirection(starForgeGroup.matrixWorld).normalize();
-          const vn = STATE.velocity.dot(SCRATCH.worldNormal);
-          if (vn < 0) {
-            const impact = -vn;
-            STATE.velocity.addScaledVector(SCRATCH.worldNormal, -bounceFactor * vn);
-            applyElasticImpact(SCRATCH.worldNormal, impact);
-          }
-        }
-      }
-    }
-
-    // 4. Emergency Escape Pod Recovery on 0 HP
+    // Emergency Escape Pod Recovery on 0 HP
     if (STATE.hull <= 0) {
       executeEmergencyRecovery();
       handlersRef?.onEmergencyRecovery?.();
-      shipGroup.position.copy(CONFIG.world.dockingBayPos);
-      shipGroup.quaternion.identity();
+      resetShipToDockBay();
       return;
     }
 
@@ -199,15 +88,14 @@ export function createFlightController({ world, audio, callbacks }) {
     const massInertiaRatio = hullMass / Math.max(1, totalMass);
     const rotInertia = Math.max(0.32, massInertiaRatio);
 
+    const flightActive = sessionMode.isFlightActive();
     const thrustMult = 1 + (STATE.thrustLevel - 1) * 0.16;
     const k = STATE.keys;
-    const wantsBoost = STATE.playing && (k['ShiftLeft'] || k['ShiftRight'] || STATE.touch.boost);
+    const wantsBoost = flightActive && (k['ShiftLeft'] || k['ShiftRight'] || STATE.touch.boost);
     const isBoosting = wantsBoost && !STATE.thermalLockout && STATE.energy > 2;
-    const isMiningInput = STATE.playing && !STATE.thermalLockout && (STATE.miningActive || k['KeyF'] || STATE.touch.mine) && STATE.energy > 1.5;
+    const isMiningInput = flightActive && !STATE.thermalLockout && (STATE.miningActive || k['KeyF'] || STATE.touch.mine) && STATE.energy > 1.5;
 
-    if (STATE.playing) {
-      cockpitRig.visible = true;
-      shipExterior.visible = false;
+    if (flightActive) {
       STATE.angVel.y -= STATE.mouseDeltaX * CONFIG.physics.mouseSensitivity * rotInertia;
       STATE.angVel.x -= STATE.mouseDeltaY * CONFIG.physics.mouseSensitivity * rotInertia;
       STATE.mouseDeltaX = 0;
@@ -234,7 +122,7 @@ export function createFlightController({ world, audio, callbacks }) {
     SCRATCH.qYaw.setFromAxisAngle(SCRATCH.axisY, STATE.angVel.y * dt * 16.0);
     SCRATCH.qRoll.setFromAxisAngle(SCRATCH.axisZ, STATE.angVel.z * dt);
     shipGroup.quaternion.multiply(SCRATCH.qYaw).multiply(SCRATCH.qPitch).multiply(SCRATCH.qRoll).normalize();
-    if (STATE.playing && !STATE.tourCompleted && STATE.tourStep === 1) {
+    if (flightActive && !STATE.tourCompleted && STATE.tourStep === 1) {
       STATE.rotAccumRad = (STATE.rotAccumRad || 0) + Math.hypot(STATE.angVel.x * 16.0, STATE.angVel.y * 16.0, STATE.angVel.z) * dt;
     }
 
@@ -243,7 +131,7 @@ export function createFlightController({ world, audio, callbacks }) {
     SCRATCH.up.set(0, 1, 0).applyQuaternion(shipGroup.quaternion);
 
     SCRATCH.thrust.set(0, 0, 0);
-    if (STATE.playing) {
+    if (flightActive) {
       const surge = (k['KeyW'] ? 1 : 0) - (k['KeyS'] ? 1 : 0) + STATE.touch.surge;
       const strafe = (k['KeyD'] ? 1 : 0) - (k['KeyA'] ? 1 : 0) + STATE.touch.strafe;
       const heave = (k['Space'] ? 1 : 0) - ((k['ControlLeft'] || k['ControlRight']) ? 1 : 0) + STATE.touch.vertical;
@@ -294,7 +182,7 @@ export function createFlightController({ world, audio, callbacks }) {
       audio.playThermalWarningPulse();
       thermalAlarmCooldown = 0.85;
       emitStateChange('toast', { message: 'THERMAL WARNING: CORE HEAT >85%' });
-    } else if (STATE.playing && !STATE.thermalLockout && STATE.heat > 85) {
+    } else if (flightActive && !STATE.thermalLockout && STATE.heat > 85) {
       thermalAlarmCooldown -= dt;
       if (thermalAlarmCooldown <= 0) {
         audio.playThermalWarningPulse();
@@ -310,7 +198,7 @@ export function createFlightController({ world, audio, callbacks }) {
 
     // Region-Specific Environmental Hazard Physics
     let fMagLocal = 0;
-    if (STATE.playing) {
+    if (flightActive) {
       if (STATE.currentRegion !== 'MAGNETAR_TRENCH') {
         STATE.magnetarShearRatio = 0;
       }
@@ -401,9 +289,6 @@ export function createFlightController({ world, audio, callbacks }) {
       camera.updateProjectionMatrix();
     }
 
-    cockpitRig.position.x += (-STATE.angVel.y * 0.22 - cockpitRig.position.x) * Math.min(1, dt * 8);
-    cockpitRig.position.y += (STATE.angVel.x * 0.22 - cockpitRig.position.y) * Math.min(1, dt * 8);
-
     if (!STATE.reducedMotion && STATE.shake > 0.001) {
       camera.position.set((Math.random() - 0.5) * STATE.shake * 0.14, (Math.random() - 0.5) * STATE.shake * 0.14, 0);
       camera.quaternion.identity();
@@ -427,15 +312,16 @@ export function createFlightController({ world, audio, callbacks }) {
         return;
       }
       const code = e.code;
+      const flightActive = sessionMode.isFlightActive();
       if (code === 'Tab') {
         e.preventDefault();
-        if (STATE.playing) handlers.onSonar?.();
+        if (flightActive) handlers.onSonar?.();
         return;
       }
-      if (code === 'Space' && STATE.playing) e.preventDefault();
+      if (code === 'Space' && flightActive) e.preventDefault();
       STATE.keys[code] = true;
 
-      if (code === 'KeyC' && STATE.playing) STATE.pulseFiring = true;
+      if (code === 'KeyC' && flightActive) STATE.pulseFiring = true;
 
       if (code === 'F3') {
         e.preventDefault();
@@ -448,10 +334,10 @@ export function createFlightController({ world, audio, callbacks }) {
       }
       if (code === 'KeyB') handlers.onToggleDrydock?.();
       else if (code === 'KeyH') handlers.onToggleManual?.();
-      else if (code === 'KeyZ' && STATE.playing) handlers.onToggleFlightAssist?.();
-      else if (code === 'KeyX' && STATE.playing) handlers.onRepairKit?.();
+      else if (code === 'KeyZ' && flightActive) handlers.onToggleFlightAssist?.();
+      else if (code === 'KeyX' && flightActive) handlers.onRepairKit?.();
       else if (code === 'KeyM') handlers.onToggleAudio?.();
-      else if (code === 'KeyL' && STATE.playing) handlers.onToggleFloodlight?.();
+      else if (code === 'KeyL' && flightActive) handlers.onToggleFloodlight?.();
     };
 
     const onKeyUp = (e) => {
@@ -461,7 +347,7 @@ export function createFlightController({ world, audio, callbacks }) {
 
     const onMouseDown = (e) => {
       audio.unlock();
-      if (!STATE.playing || STATE.telemetryTuning) return;
+      if (!sessionMode.isFlightActive() || STATE.telemetryTuning) return;
       const isLocked = document.pointerLockElement === canvas;
       if (!STATE.touchMode && !isLocked) requestSafePointerLock();
       if (e.button === 0) {
@@ -482,22 +368,54 @@ export function createFlightController({ world, audio, callbacks }) {
     };
 
     const onMouseMove = (e) => {
-      if (!STATE.playing || STATE.telemetryTuning) return;
+      if (!sessionMode.isFlightActive() || STATE.telemetryTuning) return;
       if (document.pointerLockElement === canvas || STATE.draggingLook) {
         STATE.mouseDeltaX += e.movementX || 0;
         STATE.mouseDeltaY += e.movementY || 0;
       }
     };
 
+    const flushHeldInputs = () => {
+      for (const prop of Object.keys(STATE.keys)) STATE.keys[prop] = false;
+      STATE.pulseFiring = false;
+      STATE.miningActive = false;
+      STATE.draggingLook = false;
+      STATE.mouseDeltaX = 0;
+      STATE.mouseDeltaY = 0;
+      STATE.touch.boost = false;
+      STATE.touch.mine = false;
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        flushHeldInputs();
+        if (sessionMode.isFlightActive()) handlers.onVisibilityHide?.();
+      }
+    };
+
+    const unsubSessionMode = sessionMode.subscribe(({ wasFlightActive, flightActive, prevOverlay }) => {
+      if (wasFlightActive && !flightActive) {
+        flushHeldInputs();
+        exitSafePointerLock();
+      } else if (!wasFlightActive && flightActive && prevOverlay !== 'none' && !STATE.telemetryTuning) {
+        requestSafePointerLock();
+      }
+    });
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', flushHeldInputs);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     canvas.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('mousemove', onMouseMove);
 
     cleanupFns.push(
+      unsubSessionMode,
       () => window.removeEventListener('keydown', onKeyDown),
       () => window.removeEventListener('keyup', onKeyUp),
+      () => window.removeEventListener('blur', flushHeldInputs),
+      () => document.removeEventListener('visibilitychange', onVisibilityChange),
       () => canvas.removeEventListener('mousedown', onMouseDown),
       () => window.removeEventListener('mouseup', onMouseUp),
       () => window.removeEventListener('mousemove', onMouseMove)

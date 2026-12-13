@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { sessionMode } from './sessionMode.js';
 
 export const CONFIG = {
   storage: {
@@ -404,12 +405,6 @@ let saveStore = readStorageStore();
 const initProf = saveStore.profiles[saveStore.activePilot] || null;
 
 export const STATE = {
-  playing: false,
-  launching: false,
-  paused: false,
-  drydockOpen: false,
-  manualOpen: false,
-  controlsOpen: false,
   touchMode: isTouchDevice,
   launchProgress: 0,
   callsign: saveStore.activePilot,
@@ -802,12 +797,7 @@ export function selectShipClass(classKey) {
 
 export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   saveStore = readStorageStore();
-  STATE.playing = false;
-  STATE.launching = false;
-  STATE.paused = false;
-  STATE.drydockOpen = false;
-  STATE.manualOpen = false;
-  STATE.controlsOpen = false;
+  sessionMode.resetBoot();
   STATE.callsign = sanitizeCallsign(callsign);
   STATE.shipClass = 'vanguard';
   STATE.forgePoints = 0;

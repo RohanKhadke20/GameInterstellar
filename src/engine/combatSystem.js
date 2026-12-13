@@ -8,6 +8,7 @@ import {
   advanceContract,
   emitStateChange
 } from '../state/gameState.js';
+import { sessionMode } from '../state/sessionMode.js';
 
 const DRONE_COUNT = 7;
 const PROJECTILE_POOL_SIZE = 40;
@@ -57,16 +58,17 @@ function mergeCoreAndHalo(coreGeo, haloGeo) {
   return merged;
 }
 
-export function createCombatSystem({
-  scene,
-  shipGroup,
-  camera,
-  asteroids,
-  queryLocalAsteroids,
-  spawnSparks,
-  spawnOreChunk,
-  audio
-}) {
+export function createCombatSystem({ world, audio }) {
+  const {
+    scene,
+    shipGroup,
+    camera,
+    sampleTrenchAnchors,
+    hitAsteroidAt,
+    getFogDensity,
+    spawnSparks,
+    spawnOreChunk
+  } = world;
   // 1. Single THREE.InstancedMesh for Ancient Magnetar Defense Drones (core + rotating ring halo)
   const coreGeo = new THREE.OctahedronGeometry(2.35, 0);
   const haloGeo = new THREE.TorusGeometry(4.0, 0.34, 8, 22);
@@ -168,13 +170,7 @@ export function createCombatSystem({
   // Pick 7 Aether Crystal anchors inside Region 4 (Magnetar Trench)
   const trenchCenter = CONFIG.world.magnetarPos;
   const trenchRadius = CONFIG.world.magnetarRadius;
-  const aetherAnchors = [];
-  for (let i = 0; i < asteroids.length && aetherAnchors.length < DRONE_COUNT; i++) {
-    const a = asteroids[i];
-    if (a.mineralType === 2 && a.position.distanceTo(trenchCenter) <= trenchRadius * 0.82) {
-      aetherAnchors.push(a.position);
-    }
-  }
+  const aetherAnchors = sampleTrenchAnchors(trenchCenter, trenchRadius, DRONE_COUNT);
 
   const drones = [];
   for (let i = 0; i < DRONE_COUNT; i++) {
@@ -248,7 +244,6 @@ export function createCombatSystem({
   const tangentDir = new THREE.Vector3();
   const lookQuat = new THREE.Quaternion();
   const camInvQuat = new THREE.Quaternion();
-  const astQueryBuf = [];
   const lockedTargetOut = { pos: new THREE.Vector3(), dist: 0, hp: 0, maxHp: DRONE_MAX_HP, state: 0, charging: false };
   let warnThrottleTimer = 0;
   let elapsedAccum = 0;
@@ -298,7 +293,7 @@ export function createCombatSystem({
   }
 
   function firePlayerPulseVolley() {
-    if (!STATE.playing || STATE.drydockOpen || STATE.paused) return false;
+    if (!sessionMode.isFlightActive()) return false;
     const res = tryConsumePulseShot(STATE);
     if (!res.fired) {
       if (warnThrottleTimer <= 0) {
@@ -368,15 +363,16 @@ export function createCombatSystem({
     if (STATE.weaponCooldown > 0) STATE.weaponCooldown = Math.max(0, STATE.weaponCooldown - dt);
     if (droneMat.uniforms) {
       droneMat.uniforms.uTime.value = elapsedAccum;
-      droneMat.uniforms.uFogDensity.value = scene.fog ? scene.fog.density : CONFIG.world.fogDensity;
+      droneMat.uniforms.uFogDensity.value = getFogDensity();
     }
 
     // Fire player pulse cannons if LMB / KeyC held
-    if (STATE.playing && STATE.pulseFiring) {
+    const flightActive = sessionMode.isFlightActive();
+    if (flightActive && STATE.pulseFiring) {
       firePlayerPulseVolley();
     }
     // Mining laser inside Magnetar Trench also alerts nearby drones
-    if (STATE.playing && wantsMining && STATE.currentRegion === 'MAGNETAR_TRENCH') {
+    if (flightActive && wantsMining && STATE.currentRegion === 'MAGNETAR_TRENCH') {
       alertNearbyDrones(shipGroup.position, WEAPON_WAKE_RANGE);
     }
 
@@ -423,19 +419,19 @@ export function createCombatSystem({
 
       // Finite State Machine transitions
       if (d.state === DRONE_STATES.PATROL) {
-        if (STATE.playing && distPlayer <= PATROL_AGGRO_RANGE) {
+        if (flightActive && distPlayer <= PATROL_AGGRO_RANGE) {
           d.state = DRONE_STATES.AGGRO;
           d.fireCooldown = Math.min(d.fireCooldown, 1.1);
         }
       } else if (d.state === DRONE_STATES.AGGRO) {
-        if (!STATE.playing || distPlayer > DISENGAGE_RANGE || distTrench > trenchRadius + 65) {
+        if (!flightActive || distPlayer > DISENGAGE_RANGE || distTrench > trenchRadius + 65) {
           d.state = DRONE_STATES.EVADE;
           d.chargeTimer = 0;
         }
       } else if (d.state === DRONE_STATES.EVADE) {
         if (d.pos.distanceTo(d.anchorPos) < 26) {
           d.state = DRONE_STATES.PATROL;
-        } else if (STATE.playing && distPlayer <= PATROL_AGGRO_RANGE * 0.72 && distTrench <= trenchRadius) {
+        } else if (flightActive && distPlayer <= PATROL_AGGRO_RANGE * 0.72 && distTrench <= trenchRadius) {
           d.state = DRONE_STATES.AGGRO;
         }
       }
@@ -608,19 +604,9 @@ export function createCombatSystem({
             break;
           }
         }
-        // Check asteroid impact via 3D Spatial Hash Grid
-        if (!hit && queryLocalAsteroids) {
-          queryLocalAsteroids(p.pos, 18, astQueryBuf);
-          for (let aIdx = 0; aIdx < astQueryBuf.length; aIdx++) {
-            const a = astQueryBuf[aIdx];
-            if (a.respawnTimer > 0) continue;
-            const rHit = a.radius + 0.5;
-            if (p.pos.distanceToSquared(a.position) <= rHit * rHit) {
-              hit = true;
-              spawnSparks(p.pos, boltSparkCyan, 5);
-              break;
-            }
-          }
+        // Check asteroid impact via WorldStage seam
+        if (!hit && hitAsteroidAt(p.pos, 0.5, boltSparkCyan, 5)) {
+          hit = true;
         }
       } else {
         // Enemy plasma bolt vs Player Ship (Shield-First Absorption!)

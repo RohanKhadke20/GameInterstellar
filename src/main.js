@@ -11,6 +11,7 @@ import {
   useRepairKit,
   emitStateChange
 } from './state/gameState.js';
+import { sessionMode } from './state/sessionMode.js';
 import { audioEngine } from './audio/audioEngine.js';
 import { createWorldScene } from './engine/worldScene.js';
 import { createCombatSystem } from './engine/combatSystem.js';
@@ -21,19 +22,14 @@ import { createTelemetryOverlay } from './ui/telemetryOverlay.js';
 const canvas = document.getElementById('viewport-canvas');
 const world = createWorldScene(canvas);
 const combat = createCombatSystem({
-  scene: world.scene,
-  shipGroup: world.shipGroup,
-  camera: world.camera,
-  asteroids: world.asteroids,
-  queryLocalAsteroids: world.queryLocalAsteroids,
-  spawnSparks: world.spawnSparks,
-  spawnOreChunk: world.spawnOreChunk,
+  world,
   audio: audioEngine
 });
 
 let ui = null;
 const flight = createFlightController({
   world,
+  canvas,
   audio: audioEngine,
   callbacks: {
     onShowHud: () => ui?.showHud(),
@@ -73,12 +69,12 @@ flight.attachInputs({
   onSonar: handleSonarTrigger,
   onEscape: () => ui.handleEscape(),
   onToggleDrydock: () => {
-    if (STATE.drydockOpen) {
+    if (sessionMode.isDrydockOpen()) {
       ui.closeDrydock();
       return;
     }
-    if (!STATE.playing) return;
-    const dForge = world.shipGroup.position.distanceTo(CONFIG.world.starForgePos);
+    if (!sessionMode.isFlightActive()) return;
+    const dForge = world.getShipDistanceToForge();
     const curSpd = STATE.velocity.length();
     if (dForge > CONFIG.world.dockMaxRange) {
       emitStateChange('toast', { message: `DOCKING DENIED: APPROACH WITHIN ${CONFIG.world.dockMaxRange}M (${Math.round(dForge)}M)` });
@@ -97,6 +93,7 @@ flight.attachInputs({
   },
   onToggleTelemetry: (shiftKey) => telemetry.toggle(shiftKey),
   onToggleManual: () => ui.toggleFieldManual(),
+  onVisibilityHide: () => ui.openPauseMenu(),
   onRepairKit: () => useRepairKit(),
   onToggleAudio: () => ui.toggleAudioMute(),
   onToggleFloodlight: () => world.toggleFloodlights(),
@@ -127,29 +124,28 @@ function tick(now) {
   world.evaluateAutoAdaptiveScaler(now, rawMs);
   world.updateEnvironment(dt, elapsed);
 
-  const phase = ui.getCinematicPhase();
+  const mode = sessionMode.getCameraStageMode();
   let curSpd = 0;
   let isBoosting = false;
   let maxSpd = (SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard).baseSpeed;
 
-  if (STATE.drydockOpen) {
-    world.updateCinematicCamera(dt, rawDt, elapsed, 'DRYDOCK_INSPECT', {});
-  } else if (phase === 'ACTIVE_FLIGHT') {
+  if (mode !== 'ACTIVE_FLIGHT') {
+    world.updateCinematicCamera(dt, rawDt, elapsed, mode, {
+      onShowHud: () => ui.showHud(),
+      onLaunchComplete: (cls) => {
+        sessionMode.completeLaunch();
+        ui.onLaunchComplete(cls);
+      }
+    });
+  } else {
     const step = flight.stepFlightPhysics(dt, rawDt, elapsed);
     curSpd = step.curSpd;
     isBoosting = step.isBoosting;
     maxSpd = step.maxSpd;
-  } else {
-    world.updateCinematicCamera(dt, rawDt, elapsed, phase, {
-      onShowHud: () => ui.showHud(),
-      onLaunchComplete: (cls) => {
-        ui.setCinematicPhase('ACTIVE_FLIGHT');
-        ui.onLaunchComplete(cls);
-      }
-    });
   }
 
-  if (STATE.playing && !STATE.tourCompleted) {
+  const flightActive = sessionMode.isFlightActive();
+  if (flightActive && !STATE.tourCompleted) {
     if (STATE.tourStep === 0 && SCRATCH.thrust.lengthSq() > 0.001) {
       STATE.thrustAccumTime += dt;
       if (STATE.thrustAccumTime >= 1.5) advanceOnboardingStep(0);
@@ -161,7 +157,7 @@ function tick(now) {
   }
 
   // Contextual one-time ORION Field Advisories during active flight
-  if (STATE.playing) {
+  if (flightActive) {
     if (getCargoTotal() / Math.max(1, STATE.cargoCapacity) > 0.75) triggerFieldAdvisory('cargoMass');
     if (STATE.heat > 80) triggerFieldAdvisory('overheat');
     if (STATE.currentRegion === 'KELP_NEBULA') triggerFieldAdvisory('kelpNebula');
@@ -169,13 +165,13 @@ function tick(now) {
   }
 
   const wantsMining =
-    STATE.playing &&
+    flightActive &&
     !STATE.thermalLockout &&
     (STATE.miningActive || STATE.keys['KeyF'] || STATE.touch.mine) &&
     STATE.energy > 1.5;
 
   const { bestAst, bestDist, extracting, dForge, inShip } = world.updateCombatAndHarvest(dt, {
-    isBoosting: isBoosting || phase === 'LAUNCH_TRANSITION',
+    isBoosting: isBoosting || sessionMode.isLaunching(),
     wantsMining,
     onOreCollected: (oreType, comboStep) => audioEngine.playCrystalPickup(oreType, comboStep)
   });
@@ -183,22 +179,22 @@ function tick(now) {
 
   if (dForge > 54) {
     STATE.dockAutoSuppressed = false;
-    if (STATE.playing) STATE.sortieActive = true;
+    if (flightActive) STATE.sortieActive = true;
   }
-  if (STATE.playing && dForge <= CONFIG.world.dockMaxRange && curSpd < CONFIG.world.dockMaxSpeed && !STATE.drydockOpen && !STATE.dockAutoSuppressed) {
+  if (flightActive && dForge <= CONFIG.world.dockMaxRange && curSpd < CONFIG.world.dockMaxSpeed && !STATE.dockAutoSuppressed) {
     ui.openDrydock('refinery');
   }
-  if (inShip && STATE.playing) {
+  if (inShip && flightActive) {
     advanceContract('wreck', 1);
   }
 
-  const launchBoostAudio = phase === 'LAUNCH_TRANSITION';
+  const launchBoostAudio = sessionMode.isLaunching();
   audioEngine.updateContinuous(
     launchBoostAudio ? 0.85 : Math.min(1, curSpd / Math.max(1, maxSpd)),
     isBoosting || launchBoostAudio,
     wantsMining,
     extracting,
-    STATE.playing ? STATE.magnetarShearRatio : 0
+    flightActive ? STATE.magnetarShearRatio : 0
   );
 
   ui.updateFrame(dt, { curSpd, isBoosting, bestAst, bestDist, dForge, inShip });

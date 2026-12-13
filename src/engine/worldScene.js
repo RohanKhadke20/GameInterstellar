@@ -25,6 +25,13 @@ import {
   detectSectorRegion,
   emitStateChange
 } from '../state/gameState.js';
+import { sessionMode } from '../state/sessionMode.js';
+import {
+  resolveSphereContacts,
+  resolveRingBreachContacts,
+  resolveObbStrutContacts,
+  checkSphereListHit
+} from './worldGeometry.js';
 
 const ARC_SPARK_COLOR = new THREE.Color(0x00f5d4);
 const COMET_SPARK_COLOR = new THREE.Color(0x88f5ff);
@@ -796,6 +803,7 @@ export function createWorldScene(canvas) {
             : (mRoll < 0.48 ? 0 : (mRoll < 0.82 ? 1 : 2)));
         const maxOre = Math.round(scale * (mineralType === 2 ? 12 : 16));
         const rec = {
+          astId: asteroids.length,
           variant: v,
           instanceId: i,
           position: pos,
@@ -1319,7 +1327,7 @@ export function createWorldScene(canvas) {
     const tHex = SHIP_THRUSTER_HEX[STATE.shipClass] || 0x00f5d4;
     const tc = TRAIL_COLORS[STATE.thrusterTrail] || TRAIL_COLORS.amber;
     trailMat.color.setHex(tc.hex);
-    const activeGlowHex = (STATE.playing || STATE.drydockOpen) ? tc.hex : tHex;
+    const activeGlowHex = (sessionMode.isInSortie() || sessionMode.isDrydockOpen()) ? tc.hex : tHex;
     thrusterGlowMat.color.setHex(activeGlowHex);
     showcaseThrusterLight.color.setHex(activeGlowHex);
     plumeMat.color.setHex(activeGlowHex);
@@ -1592,8 +1600,6 @@ export function createWorldScene(canvas) {
         callbacks.onShowHud?.();
       }
       if (STATE.launchProgress >= 1) {
-        STATE.launching = false;
-        STATE.playing = true;
         showcaseKeyLight.visible = false;
         showcaseRimLight.visible = false;
         showcaseFillLight.visible = false;
@@ -1800,7 +1806,7 @@ export function createWorldScene(canvas) {
       cryoCometGroup.position.copy(SCRATCH.cometPos);
       SCRATCH.menuLookMat.lookAt(SCRATCH.zeroVec, SCRATCH.tangVec, SCRATCH.axisY);
       cryoCometGroup.quaternion.setFromRotationMatrix(SCRATCH.menuLookMat);
-      if (STATE.playing && cometState.shedding) {
+      if (sessionMode.isFlightActive() && cometState.shedding) {
         cometShedTimer -= dt;
         if (cometShedTimer <= 0) {
           cometShedTimer = 1.65;
@@ -1816,7 +1822,11 @@ export function createWorldScene(canvas) {
     } else {
       arcMat.opacity = 0;
     }
-    if (STATE.playing) {
+    if (sessionMode.isFlightActive()) {
+      cockpitRig.visible = true;
+      shipExterior.visible = false;
+      cockpitRig.position.x += (-STATE.angVel.y * 0.22 - cockpitRig.position.x) * Math.min(1, dt * 8);
+      cockpitRig.position.y += (STATE.angVel.x * 0.22 - cockpitRig.position.y) * Math.min(1, dt * 8);
       STATE.currentRegion = detectSectorRegion(shipGroup.position);
       const kelpFog = STATE.currentRegion === 'KELP_NEBULA'
         ? Math.max(0.0036, 0.0076 - (STATE.upgrades.sonar - 1) * 0.0009)
@@ -2079,7 +2089,7 @@ export function createWorldScene(canvas) {
     }
 
     // Thruster exhaust trails
-    if (STATE.playing && SCRATCH.thrust.lengthSq() > 0.001) {
+    if (sessionMode.isFlightActive() && SCRATCH.thrust.lengthSq() > 0.001) {
       SCRATCH.emitterWorld.copy(shipGroup.position).addScaledVector(SCRATCH.fwd, -2.0).addScaledVector(SCRATCH.up, -0.5);
       spawnThrusterTrail(SCRATCH.emitterWorld, SCRATCH.toCenter.copy(SCRATCH.fwd).negate(), isBoosting);
     }
@@ -2117,7 +2127,172 @@ export function createWorldScene(canvas) {
     SCRATCH.localShip.copy(shipGroup.position).applyMatrix4(megashipInvMatrix);
     const inShip = Math.abs(SCRATCH.localShip.z) < 220 && Math.hypot(SCRATCH.localShip.x, SCRATCH.localShip.y) < 35;
 
-    return { bestAst, bestDist, extracting, dForge, inShip };
+    let bestAstSummary = null;
+    if (bestAst) {
+      bestTargetSummary.mineralType = bestAst.mineralType;
+      bestTargetSummary.ore = bestAst.ore;
+      bestTargetSummary.maxOre = bestAst.maxOre;
+      bestAstSummary = bestTargetSummary;
+    }
+
+    return { bestAst: bestAstSummary, bestDist, extracting, dForge, inShip };
+  }
+
+  // Deep WorldStage seam operations & reusable zero-GC buffers
+  const stageCollisionBuf = [];
+  const stageRayBuf = [];
+  const stageRadarBuf = [];
+  const localBoxPtScratch = new THREE.Vector3();
+  const localClosestScratch = new THREE.Vector3();
+  const bestTargetSummary = { mineralType: 0, ore: 0, maxOre: 1 };
+
+  function resolveHullContacts({ shipRadius, restitution, velocity, onImpact }) {
+    const bounceFactor = 1 + restitution;
+    const nearbyAsts = asteroidSpatialGrid.query3x3x3(shipGroup.position, stageCollisionBuf);
+    resolveSphereContacts({
+      position: shipGroup.position,
+      velocity,
+      shipRadius,
+      bounceFactor,
+      candidates: nearbyAsts,
+      toCenterScratch: SCRATCH.toCenter,
+      onImpact
+    });
+
+    resolveRingBreachContacts({
+      position: shipGroup.position,
+      velocity,
+      shipRadius,
+      bounceFactor,
+      ringColliders: shipRingColliders,
+      invMatrix: megashipInvMatrix,
+      worldMatrix: megashipGroup.matrixWorld,
+      localShipScratch: SCRATCH.localShip,
+      localNormalScratch: SCRATCH.localNormal,
+      worldNormalScratch: SCRATCH.worldNormal,
+      onImpact
+    });
+
+    if (shipGroup.position.distanceTo(CONFIG.world.starForgePos) < 58) {
+      resolveObbStrutContacts({
+        position: shipGroup.position,
+        velocity,
+        shipRadius,
+        bounceFactor,
+        strutColliders: forgeStrutColliders,
+        invMatrix: starForgeInvMatrix,
+        worldMatrix: starForgeGroup.matrixWorld,
+        localShipScratch: SCRATCH.localShip,
+        localBoxPtScratch,
+        localClosestScratch,
+        localNormalScratch: SCRATCH.localNormal,
+        worldNormalScratch: SCRATCH.worldNormal,
+        onImpact
+      });
+    }
+  }
+
+  function resetShipToDockBay() {
+    shipGroup.position.copy(CONFIG.world.dockingBayPos);
+    shipGroup.quaternion.identity();
+  }
+
+  function getShipDistanceToForge() {
+    return shipGroup.position.distanceTo(CONFIG.world.starForgePos);
+  }
+
+  function hitAsteroidAt(pos, padding = 0.5, sparkColor = null, sparkCount = 5) {
+    asteroidSpatialGrid.queryRadius(pos, 18, stageRayBuf);
+    const hitAst = checkSphereListHit(pos, stageRayBuf, padding);
+    if (hitAst && sparkColor) {
+      spawnSparks(pos, sparkColor, sparkCount);
+    }
+    return Boolean(hitAst);
+  }
+
+  function sampleTrenchAnchors(center, radius, limit = 16) {
+    const out = [];
+    const maxDist = radius * 0.82;
+    for (let i = 0; i < asteroids.length && out.length < limit; i++) {
+      const a = asteroids[i];
+      if (a.mineralType === 2 && a.position.distanceTo(center) <= maxDist) {
+        out.push(a.position.clone());
+      }
+    }
+    return out;
+  }
+
+  function sampleRadarContacts(origin, range, outBatch) {
+    const list = asteroidSpatialGrid.queryRadius(origin, range, stageRadarBuf);
+    const rangeSq = range * range;
+    let count = 0;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (a.respawnTimer > 0) continue;
+      SCRATCH.radarLocal.subVectors(a.position, origin);
+      if (SCRATCH.radarLocal.lengthSq() > rangeSq) continue;
+      let slot = outBatch.slots[count];
+      if (!slot) {
+        slot = { position: new THREE.Vector3(), mineralType: 0 };
+        outBatch.slots.push(slot);
+      }
+      slot.position.copy(a.position);
+      slot.mineralType = a.mineralType;
+      count++;
+    }
+    outBatch.count = count;
+    return outBatch;
+  }
+
+  function sampleSonarTargets(origin, maxRange, outBatch) {
+    const list = asteroidSpatialGrid.queryRadius(origin, maxRange, stageRayBuf);
+    let count = 0;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (a.respawnTimer > 0 || a.ore <= 0) continue;
+      const d = origin.distanceTo(a.position);
+      if (d > maxRange) continue;
+      let slot = outBatch.slots[count];
+      if (!slot) {
+        slot = { astId: 0, position: new THREE.Vector3(), mineralType: 0, dist: 0 };
+        outBatch.slots.push(slot);
+      }
+      slot.astId = a.astId;
+      slot.position.copy(a.position);
+      slot.mineralType = a.mineralType;
+      slot.dist = d;
+      count++;
+    }
+    outBatch.count = count;
+    return outBatch;
+  }
+
+  function isAsteroidActive(astId) {
+    const a = asteroids[astId];
+    return Boolean(a && a.respawnTimer <= 0 && a.ore > 0);
+  }
+
+  function getShowcaseOrePosition(outPos) {
+    const heroAst = heroAsteroids[0];
+    if (!heroAst || heroAst.ore <= 0) return false;
+    outPos.copy(heroAst.position);
+    return true;
+  }
+
+  function captureLaunchCameraPose() {
+    SCRATCH.launchStartPos.copy(camera.position);
+    SCRATCH.launchStartQuat.copy(camera.quaternion);
+  }
+
+  function getRenderStats() {
+    return {
+      drawCalls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles
+    };
+  }
+
+  function getFogDensity() {
+    return scene.fog ? scene.fog.density : CONFIG.world.fogDensity;
   }
 
   function render() {
@@ -2147,24 +2322,21 @@ export function createWorldScene(canvas) {
   }
 
   return {
-    canvas,
-    renderer,
     scene,
     camera,
     shipGroup,
-    cockpitRig,
-    shipExterior,
-    asteroids,
-    heroAsteroids,
-    megashipGroup,
-    megashipInvMatrix,
-    shipRingColliders,
-    starForgeGroup,
-    starForgeInvMatrix,
-    forgeStrutColliders,
-    forgeSegments,
-    queryLocalAsteroids: (pos, radius, outList) => asteroidSpatialGrid.queryRadius(pos, radius, outList),
-    queryNeighborAsteroids: (pos, outList) => asteroidSpatialGrid.query3x3x3(pos, outList),
+    resolveHullContacts,
+    resetShipToDockBay,
+    getShipDistanceToForge,
+    hitAsteroidAt,
+    sampleTrenchAnchors,
+    sampleRadarContacts,
+    sampleSonarTargets,
+    isAsteroidActive,
+    getShowcaseOrePosition,
+    captureLaunchCameraPose,
+    getRenderStats,
+    getFogDensity,
     triggerArcDischargeVisual,
     applyQualityPreset,
     evaluateAutoAdaptiveScaler,

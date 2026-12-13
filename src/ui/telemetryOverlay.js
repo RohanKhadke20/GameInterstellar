@@ -7,11 +7,11 @@ import {
   resetPhysicsTuning,
   emitStateChange
 } from '../state/gameState.js';
+import { sessionMode } from '../state/sessionMode.js';
 
 const UPDATE_INTERVAL = 1 / 15; // 15Hz DOM update throttle
 
 export function createTelemetryOverlay({ world, flight, audio }) {
-  const { renderer } = world;
   let visible = false;
   let tuningMode = false;
   let accum = 0;
@@ -284,7 +284,7 @@ export function createTelemetryOverlay({ world, flight, audio }) {
 
     if (tuningMode) {
       flight.exitSafePointerLock();
-    } else if (STATE.playing && !STATE.paused && !STATE.drydockOpen) {
+    } else if (sessionMode.isFlightActive()) {
       flight.requestSafePointerLock();
     }
   }
@@ -317,7 +317,7 @@ export function createTelemetryOverlay({ world, flight, audio }) {
 
   function renderReadouts() {
     const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
-    const calls = renderer?.info?.render?.calls ?? 0;
+    const calls = world.getRenderStats().drawCalls;
     const modeTag = STATE.autoQuality ? 'AUTO' : 'MAN';
     els.fps.textContent = `${STATE.fps} / ${STATE.avgFrameMs.toFixed(1)}ms`;
     els.calls.textContent = String(calls);
