@@ -2033,7 +2033,12 @@ export function createWorldScene(canvas) {
           STATE.cargo[o.type]++;
           STATE.currentMass = (SHIP_CLASSES[STATE.shipClass]?.hullMass || 10) + getCargoTotal() * 0.25;
           if (onOreCollected) onOreCollected(o.type, oreComboStep);
-          advanceOnboardingStep(3);
+          if (o.type === 0 && !STATE.tourCompleted && STATE.tourStep === 3) {
+            STATE.tourTitanium = (STATE.tourTitanium || 0) + 1;
+          }
+          if (STATE.cargo[0] >= 15 || STATE.tourTitanium >= 15) {
+            advanceOnboardingStep(3);
+          }
           advanceContract('mine', 1, o.type);
         }
         oreComboStep = Math.min(8, oreComboStep + 1);

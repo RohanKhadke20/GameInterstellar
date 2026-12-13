@@ -120,21 +120,33 @@ export function getRefineryBonusMultiplier(segmentsBuilt = getConstructedSegment
 }
 
 export const CONTRACT_TEMPLATES = [
-  { id: 'c_ti',    kind: 'mine',    mineral: 0,  target: 6, reward: 190, title: 'TITANIUM QUOTA',     desc: 'Mine 6 Titanium chunks.' },
-  { id: 'c_he',    kind: 'mine',    mineral: 1,  target: 5, reward: 240, title: 'HELIUM-3 HARVEST',   desc: 'Collect 5 Helium-3 chunks.' },
-  { id: 'c_ae',    kind: 'mine',    mineral: 2,  target: 4, reward: 320, title: 'AETHER EXTRACTION',  desc: 'Harvest 4 Aether Crystals.' },
-  { id: 'c_scan',  kind: 'sonar',   mineral: -1, target: 2, reward: 160, title: 'SECTOR LIDAR SWEEP', desc: 'Deploy 2 Tab Sonar waves.' },
-  { id: 'c_wreck', kind: 'wreck',   mineral: -1, target: 1, reward: 280, title: 'TITAN-IX INCURSION', desc: 'Fly inside the Derelict Megaship.' },
-  { id: 'c_forge', kind: 'segment', mineral: -1, target: 1, reward: 350, title: 'ORBITAL EXPANSION',  desc: 'Build 1 Star-Forge Ring segment.' }
+  { id: 'c_scan',  category: 'SURVEY RECON',        kind: 'sonar',   mineral: -1, target: 3,  reward: 220, bonusRes: [4, 1, 0], title: 'SURVEY RECON // SECTOR LIDAR',   desc: 'Deploy 3 TAB Sonar sweeps to chart deep ore veins.' },
+  { id: 'c_wreck', category: 'SURVEY RECON',        kind: 'wreck',   mineral: -1, target: 1,  reward: 280, bonusRes: [6, 2, 0], title: 'SURVEY RECON // TITAN-IX SCAN',  desc: 'Infiltrate the TITAN-IX derelict hull.' },
+  { id: 'c_ti',    category: 'BULK LOGISTICS',      kind: 'mine',    mineral: 0,  target: 15, reward: 260, bonusRes: [0, 2, 0], title: 'BULK LOGISTICS // TITANIUM HAUL', desc: 'Extract 15 units of Titanium ore into cargo.' },
+  { id: 'c_he',    category: 'BULK LOGISTICS',      kind: 'mine',    mineral: 1,  target: 8,  reward: 320, bonusRes: [5, 0, 1], title: 'BULK LOGISTICS // HELIUM-3 QUOTA', desc: 'Harvest 8 units of Volatile Helium-3.' },
+  { id: 'c_forge', category: 'BULK LOGISTICS',      kind: 'segment', mineral: -1, target: 1,  reward: 380, bonusRes: [6, 3, 1], title: 'BULK LOGISTICS // RING ASSEMBLY', desc: 'Construct 1 Star-Forge Ring segment.' },
+  { id: 'c_drone', category: 'TRENCH PACIFICATION', kind: 'drone',   mineral: -1, target: 2,  reward: 420, bonusRes: [4, 2, 2], title: 'TRENCH PACIFICATION // DRONE PURGE', desc: 'Destroy 2 Abyssal Magnetar Defense Drones.' },
+  { id: 'c_ae',    category: 'TRENCH PACIFICATION', kind: 'mine',    mineral: 2,  target: 5,  reward: 360, bonusRes: [4, 2, 0], title: 'TRENCH PACIFICATION // AETHER RAID', desc: 'Harvest 5 Aether Crystals in outer hazard belts.' }
 ];
 
 export const ONBOARDING_TIPS = [
-  { title: '6-DOF FLIGHT & OVERDRIVE', body: 'Use WASD to thrust, SPACE/CTRL for vertical strafe, and SHIFT for Overdrive Boost.' },
-  { title: 'MOUSE & Q/E ATTITUDE',     body: 'Move the MOUSE to pitch & yaw smoothly, and use Q / E to roll around your axis.' },
-  { title: 'TAB SONAR SCANNER',        body: 'Press TAB to emit a 3D sonar pulse with stereo echo and highlight glowing ore veins.' },
-  { title: 'F-KEY MINING LASER',       body: 'Aim at glowing mineral veins and hold F (or LMB) to carve ore chunks into your tractor beam.' },
-  { title: 'B-KEY STAR-FORGE DOCKING', body: 'Fly into the central Star-Forge Ring or press B to open the Orbital Shop & Drydock.' }
+  { title: '6-DOF THRUST CHECK',       body: 'Apply WASD / SPACE / CTRL thrust for 1.5s cumulative to stabilize exit vector.' },
+  { title: 'ATTITUDE MANEUVERING',     body: 'Rotate ship attitude by 45 degrees using MOUSE pitch/yaw or Q / E roll thrusters.' },
+  { title: 'SHALLOW BELT LIDAR SCAN',  body: 'Press TAB to deploy a 3D Sonar Pulse and reveal high-yield Shallow Belt asteroids.' },
+  { title: 'TITANIUM LASER EXTRACTION',body: 'Aim at glowing veins and hold F to extract at least 15 Titanium ore into cargo.' },
+  { title: 'STAR-FORGE STATION DOCK',  body: 'Approach Central Orbital Station (<45m, <12 u/s) and press B to engage docking clamps.' }
 ];
+
+export const FIELD_ADVISORY_MESSAGES = {
+  cargoMass:  { tag: 'INERTIA ADVISORY',   text: 'Cargo Hold >75% capacity. Mass-coupled inertia increases stopping distance—feather braking thrust early.' },
+  overheat:   { tag: 'THERMAL ADVISORY',   text: 'Reactor Heat >80%. Ease Boost / Mining Laser before 100% Emergency Vent triggers a 3.0s lockout.' },
+  kelpNebula: { tag: 'SENSOR ADVISORY',    text: 'Entering Crystalline Kelp Nebula. Ionized dust reduces visibility and drains Capacitor (-1.5/s below Sonar LV2).' },
+  magnetar:   { tag: 'HAZARD ADVISORY',    text: 'Abyssal Magnetar Trench detected. Inverse-square EM shear & autonomous Defense Drones active ahead.' }
+};
+
+export function defaultSeenAdvisories() {
+  return { cargoMass: false, overheat: false, kelpNebula: false, magnetar: false };
+}
 
 export const SAVE_SCHEMA_VERSION = 2;
 
@@ -261,13 +273,12 @@ export function getUpgradeCost(baseCost, level) {
 }
 
 export function generateContracts(offset = 0) {
-  const pool = [...CONTRACT_TEMPLATES];
-  const out = [];
-  for (let i = 0; i < 3; i++) {
-    const idx = (Math.floor(Math.random() * pool.length) + offset) % pool.length;
-    out.push({ ...pool.splice(idx, 1)[0], progress: 0 });
-  }
-  return out;
+  const categories = ['SURVEY RECON', 'BULK LOGISTICS', 'TRENCH PACIFICATION'];
+  return categories.map((cat, idx) => {
+    const pool = CONTRACT_TEMPLATES.filter((t) => t.category === cat);
+    const tpl = pool[(offset + idx + Math.floor(Math.random() * pool.length)) % pool.length] || CONTRACT_TEMPLATES[idx];
+    return { ...tpl, bonusRes: [...(tpl.bonusRes || [0, 0, 0])], progress: 0, claimed: false };
+  });
 }
 
 const isTouchDevice =
@@ -309,11 +320,28 @@ function sanitizeProfile(raw, cs) {
     tourCompleted: Boolean(src.tourCompleted),
     tourStep: Number.isFinite(Number(src.tourStep)) ? Math.max(0, Math.floor(Number(src.tourStep))) : 0,
     contracts: Array.isArray(src.contracts) && src.contracts.length === 3
-      ? src.contracts.map((c, idx) => ({
-          ...(CONTRACT_TEMPLATES.find((t) => t.id === c?.id) || CONTRACT_TEMPLATES[idx]),
-          progress: Number.isFinite(Number(c?.progress)) ? Math.max(0, Math.floor(Number(c.progress))) : 0
-        }))
+      ? src.contracts.map((c, idx) => {
+          const tpl = CONTRACT_TEMPLATES.find((t) => t.id === c?.id) || CONTRACT_TEMPLATES[idx];
+          return {
+            ...tpl,
+            bonusRes: [...(tpl.bonusRes || [0, 0, 0])],
+            progress: Number.isFinite(Number(c?.progress)) ? Math.max(0, Math.min(tpl.target, Math.floor(Number(c.progress)))) : 0,
+            claimed: Boolean(c?.claimed)
+          };
+        })
       : generateContracts(0),
+    safeSorties: Number.isFinite(Number(src.safeSorties)) ? Math.max(0, Math.floor(Number(src.safeSorties))) : 0,
+    seenAdvisories: {
+      ...defaultSeenAdvisories(),
+      ...(src.seenAdvisories && typeof src.seenAdvisories === 'object'
+        ? {
+            cargoMass: Boolean(src.seenAdvisories.cargoMass),
+            overheat: Boolean(src.seenAdvisories.overheat),
+            kelpNebula: Boolean(src.seenAdvisories.kelpNebula),
+            magnetar: Boolean(src.seenAdvisories.magnetar)
+          }
+        : {})
+    },
     volumes: {
       master: clamp01(vols.master, 0.8),
       thrusters: clamp01(vols.thrusters, 0.75),
@@ -380,6 +408,7 @@ export const STATE = {
   launching: false,
   paused: false,
   drydockOpen: false,
+  manualOpen: false,
   controlsOpen: false,
   touchMode: isTouchDevice,
   launchProgress: 0,
@@ -428,8 +457,11 @@ export const STATE = {
   thrusterTrail: (initProf?.thrusterTrail && TRAIL_COLORS[initProf.thrusterTrail]) ? initProf.thrusterTrail : 'amber',
   tourCompleted: Boolean(initProf?.tourCompleted),
   tourStep: typeof initProf?.tourStep === 'number' ? initProf.tourStep : 0,
+  safeSorties: typeof initProf?.safeSorties === 'number' ? initProf.safeSorties : 0,
+  sortieActive: false,
+  seenAdvisories: initProf?.seenAdvisories ? { ...defaultSeenAdvisories(), ...initProf.seenAdvisories } : defaultSeenAdvisories(),
   contracts: Array.isArray(initProf?.contracts) && initProf.contracts.length === 3
-    ? initProf.contracts.map((c) => ({ ...c }))
+    ? initProf.contracts.map((c, idx) => ({ ...(CONTRACT_TEMPLATES.find((t) => t.id === c?.id) || CONTRACT_TEMPLATES[idx]), ...c }))
     : generateContracts(0),
   volumes: initProf?.volumes
     ? { master: 0.8, thrusters: 0.75, sfx: 0.85, ...initProf.volumes }
@@ -467,6 +499,8 @@ export const STATE = {
   scanHighlight: 0,
   dockAutoSuppressed: false,
   thrustAccumTime: 0,
+  rotAccumRad: 0,
+  tourTitanium: 0,
   damageFlash: 0,
   shake: 0,
   touch: { surge: 0, strafe: 0, yaw: 0, pitch: 0, vertical: 0, roll: 0, boost: false, mine: false }
@@ -772,6 +806,7 @@ export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   STATE.launching = false;
   STATE.paused = false;
   STATE.drydockOpen = false;
+  STATE.manualOpen = false;
   STATE.controlsOpen = false;
   STATE.callsign = sanitizeCallsign(callsign);
   STATE.shipClass = 'vanguard';
@@ -786,6 +821,12 @@ export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   STATE.thrusterTrail = 'amber';
   STATE.tourCompleted = false;
   STATE.tourStep = 0;
+  STATE.thrustAccumTime = 0;
+  STATE.rotAccumRad = 0;
+  STATE.tourTitanium = 0;
+  STATE.safeSorties = 0;
+  STATE.sortieActive = false;
+  STATE.seenAdvisories = defaultSeenAdvisories();
   STATE.contracts = generateContracts(0);
   STATE.heat = 0;
   STATE.thermalLockout = false;
@@ -850,6 +891,8 @@ export function persistProfiles() {
       thrusterTrail: STATE.thrusterTrail,
       tourCompleted: STATE.tourCompleted,
       tourStep: STATE.tourStep,
+      safeSorties: STATE.safeSorties || 0,
+      seenAdvisories: { ...STATE.seenAdvisories },
       contracts: STATE.contracts.map((c) => ({ ...c })),
       volumes: { ...STATE.volumes },
       audioEnabled: STATE.audioEnabled,
@@ -915,27 +958,82 @@ export function recomputeProgression(announce = false) {
   emitStateChange('hudUpdate');
 }
 
+export function getContractStreakMultiplier(safeSorties = STATE.safeSorties) {
+  return (safeSorties || 0) >= 3 ? 1.15 : 1.0;
+}
+
+export function recordSafeDockingSortie() {
+  if (!STATE.sortieActive) return STATE.safeSorties || 0;
+  STATE.sortieActive = false;
+  STATE.safeSorties = (STATE.safeSorties || 0) + 1;
+  persistProfiles();
+  if (STATE.safeSorties === 3) {
+    emitStateChange('toast', { message: '3 SAFE SORTIES ACHIEVED — +15% CONTRACT STREAK BONUS ACTIVE' });
+  }
+  return STATE.safeSorties;
+}
+
 export function advanceContract(kind, amount = 1, mineral = -1) {
   let changed = false;
   for (let i = 0; i < STATE.contracts.length; i++) {
     const c = STATE.contracts[i];
     if (c.kind !== kind || (kind === 'mine' && c.mineral !== mineral)) continue;
+    if (c.progress >= c.target) continue;
+    const prev = c.progress;
     c.progress = Math.min(c.target, c.progress + amount);
     changed = true;
-    if (c.progress >= c.target) {
-      STATE.credits += c.reward;
-      emitStateChange('contractComplete', { title: c.title, reward: c.reward });
-      emitStateChange('toast', { message: `CONTRACT COMPLETE: ${c.title} (+${c.reward} CR)` });
-      const used = new Set(STATE.contracts.map((x) => x.id));
-      const pool = CONTRACT_TEMPLATES.filter((t) => !used.has(t.id));
-      const tpl = pool.length ? pool[Math.floor(Math.random() * pool.length)] : CONTRACT_TEMPLATES[0];
-      STATE.contracts[i] = { ...tpl, progress: 0 };
+    if (prev < c.target && c.progress >= c.target) {
+      emitStateChange('contractReady', { index: i, title: c.title });
+      emitStateChange('toast', { message: `CONTRACT COMPLETE (CLAIM @ STATION): ${c.title}` });
     }
   }
   if (changed) {
     persistProfiles();
     emitStateChange('hudUpdate');
   }
+}
+
+export function claimContract(index) {
+  const c = STATE.contracts?.[index];
+  if (!c || c.progress < c.target) {
+    return { claimed: false, creditsAwarded: 0, resourcesAwarded: [0, 0, 0] };
+  }
+  const streakMult = getContractStreakMultiplier();
+  const creditsAwarded = Math.round(c.reward * streakMult);
+  STATE.credits += creditsAwarded;
+
+  const bonusRes = Array.isArray(c.bonusRes) ? c.bonusRes : [0, 0, 0];
+  const resourcesAwarded = [0, 0, 0];
+  for (let t = 0; t < 3; t++) {
+    const amt = bonusRes[t] || 0;
+    if (amt > 0) {
+      const addRes = addCargo(t, amt);
+      resourcesAwarded[t] = addRes.added;
+    }
+  }
+
+  // Replace completed slot with another template from the same category
+  const cat = c.category || 'SURVEY RECON';
+  const sameCatPool = CONTRACT_TEMPLATES.filter((t) => t.category === cat && t.id !== c.id);
+  const nextTpl = sameCatPool.length
+    ? sameCatPool[Math.floor(Math.random() * sameCatPool.length)]
+    : CONTRACT_TEMPLATES.find((t) => t.id === c.id) || CONTRACT_TEMPLATES[0];
+  STATE.contracts[index] = {
+    ...nextTpl,
+    bonusRes: [...(nextTpl.bonusRes || [0, 0, 0])],
+    progress: 0,
+    claimed: false
+  };
+
+  persistProfiles();
+  emitStateChange('contractComplete', { title: c.title, reward: creditsAwarded, streakMult });
+  emitStateChange('hudUpdate');
+  emitStateChange('toast', {
+    message: streakMult > 1
+      ? `CLAIMED ${c.title}: +${creditsAwarded} CR (+15% STREAK)`
+      : `CLAIMED ${c.title}: +${creditsAwarded} CR`
+  });
+  return { claimed: true, creditsAwarded, resourcesAwarded, streakMult };
 }
 
 export function rotateContracts() {
@@ -962,8 +1060,10 @@ export function loadPilotProfile(callsignRaw) {
   STATE.thrusterTrail = (prof.thrusterTrail && TRAIL_COLORS[prof.thrusterTrail]) ? prof.thrusterTrail : 'amber';
   STATE.tourCompleted = Boolean(prof.tourCompleted);
   STATE.tourStep = typeof prof.tourStep === 'number' ? prof.tourStep : 0;
+  STATE.safeSorties = typeof prof.safeSorties === 'number' ? prof.safeSorties : 0;
+  STATE.seenAdvisories = prof.seenAdvisories ? { ...defaultSeenAdvisories(), ...prof.seenAdvisories } : defaultSeenAdvisories();
   STATE.contracts = Array.isArray(prof.contracts) && prof.contracts.length === 3
-    ? prof.contracts.map((c) => ({ ...c }))
+    ? prof.contracts.map((c, idx) => ({ ...(CONTRACT_TEMPLATES.find((t) => t.id === c?.id) || CONTRACT_TEMPLATES[idx]), ...c }))
     : generateContracts(0);
   STATE.volumes = prof.volumes
     ? { master: 0.8, thrusters: 0.75, sfx: 0.85, ...prof.volumes }
@@ -995,6 +1095,12 @@ export function createNewPilotProfile(callsignRaw) {
   STATE.thrusterTrail = 'amber';
   STATE.tourCompleted = false;
   STATE.tourStep = 0;
+  STATE.thrustAccumTime = 0;
+  STATE.rotAccumRad = 0;
+  STATE.tourTitanium = 0;
+  STATE.safeSorties = 0;
+  STATE.sortieActive = false;
+  STATE.seenAdvisories = defaultSeenAdvisories();
   STATE.loreDiscovered = [];
   STATE.contracts = generateContracts(1);
   recomputeProgression(false);
@@ -1199,6 +1305,8 @@ export function executeEmergencyRecovery() {
   STATE.velocity.set(0, 0, 0);
   STATE.angVel.set(0, 0, 0);
   STATE.magnetarShearRatio = 0;
+  STATE.safeSorties = 0;
+  STATE.sortieActive = false;
   STATE.currentMass = computeShipMass();
   persistProfiles();
   emitStateChange('hudUpdate');
@@ -1217,20 +1325,54 @@ export function resetPhysicsTuning() {
   return STATE.tuning;
 }
 
+export function getOnboardingStepProgress() {
+  if (STATE.tourCompleted) return 1;
+  switch (STATE.tourStep) {
+    case 0: return Math.max(0, Math.min(1, (STATE.thrustAccumTime || 0) / 1.5));
+    case 1: return Math.max(0, Math.min(1, (STATE.rotAccumRad || 0) / (Math.PI / 4)));
+    case 2: return STATE.sonarCooldown > 0 ? 1 : 0;
+    case 3: return Math.max(0, Math.min(1, Math.max(STATE.cargo[0] || 0, STATE.tourTitanium || 0) / 15));
+    case 4: return 0;
+    default: return 0;
+  }
+}
+
+export function triggerFieldAdvisory(key) {
+  const meta = FIELD_ADVISORY_MESSAGES[key];
+  if (!meta) return false;
+  if (!STATE.seenAdvisories) STATE.seenAdvisories = defaultSeenAdvisories();
+  if (STATE.seenAdvisories[key]) return false;
+  STATE.seenAdvisories[key] = true;
+  persistProfiles();
+  emitStateChange('advisory', { key, tag: meta.tag, text: meta.text });
+  return true;
+}
+
 export function advanceOnboardingStep(expectedStep = null) {
-  if (STATE.tourCompleted) return;
-  if (expectedStep !== null && STATE.tourStep !== expectedStep) return;
+  if (STATE.tourCompleted) return false;
+  if (expectedStep !== null && STATE.tourStep !== expectedStep) return false;
   STATE.tourStep++;
   if (STATE.tourStep >= ONBOARDING_TIPS.length) {
     STATE.tourCompleted = true;
-    emitStateChange('toast', { message: 'WELCOME TOUR COMPLETE' });
+    emitStateChange('toast', { message: 'ONBOARDING COMPLETE — CLEAR FOR DEEP SECTOR OPS' });
   }
   persistProfiles();
-  emitStateChange('onboarding');
+  emitStateChange('onboarding', { advanced: true, step: STATE.tourStep, completed: STATE.tourCompleted });
+  return true;
+}
+
+export function replayOnboarding() {
+  STATE.tourCompleted = false;
+  STATE.tourStep = 0;
+  STATE.thrustAccumTime = 0;
+  STATE.rotAccumRad = 0;
+  STATE.tourTitanium = 0;
+  persistProfiles();
+  emitStateChange('onboarding', { advanced: false, step: 0, completed: false, replayed: true });
 }
 
 export function skipOnboarding() {
   STATE.tourCompleted = true;
   persistProfiles();
-  emitStateChange('onboarding');
+  emitStateChange('onboarding', { advanced: false, step: STATE.tourStep, completed: true });
 }

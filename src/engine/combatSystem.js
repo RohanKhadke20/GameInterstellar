@@ -5,6 +5,7 @@ import {
   SCRATCH,
   applyShieldedDamage,
   tryConsumePulseShot,
+  advanceContract,
   emitStateChange
 } from '../state/gameState.js';
 
@@ -356,6 +357,7 @@ export function createCombatSystem({
     const dist = SCRATCH.toCenter.length();
     const pan = dist > 0.01 ? -SCRATCH.toCenter.dot(SCRATCH.right) / dist : 0;
     audio.playDroneExplosion(dist, pan);
+    advanceContract('drone', 1);
 
     emitStateChange('toast', { message: 'DEFENSE DRONE DESTROYED — AETHER & CORE SHARD SALVAGE' });
   }

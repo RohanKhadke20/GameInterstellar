@@ -234,6 +234,9 @@ export function createFlightController({ world, audio, callbacks }) {
     SCRATCH.qYaw.setFromAxisAngle(SCRATCH.axisY, STATE.angVel.y * dt * 16.0);
     SCRATCH.qRoll.setFromAxisAngle(SCRATCH.axisZ, STATE.angVel.z * dt);
     shipGroup.quaternion.multiply(SCRATCH.qYaw).multiply(SCRATCH.qPitch).multiply(SCRATCH.qRoll).normalize();
+    if (STATE.playing && !STATE.tourCompleted && STATE.tourStep === 1) {
+      STATE.rotAccumRad = (STATE.rotAccumRad || 0) + Math.hypot(STATE.angVel.x * 16.0, STATE.angVel.y * 16.0, STATE.angVel.z) * dt;
+    }
 
     SCRATCH.fwd.set(0, 0, -1).applyQuaternion(shipGroup.quaternion);
     SCRATCH.right.set(1, 0, 0).applyQuaternion(shipGroup.quaternion);
@@ -444,6 +447,7 @@ export function createFlightController({ world, audio, callbacks }) {
         return;
       }
       if (code === 'KeyB') handlers.onToggleDrydock?.();
+      else if (code === 'KeyH') handlers.onToggleManual?.();
       else if (code === 'KeyZ' && STATE.playing) handlers.onToggleFlightAssist?.();
       else if (code === 'KeyX' && STATE.playing) handlers.onRepairKit?.();
       else if (code === 'KeyM') handlers.onToggleAudio?.();

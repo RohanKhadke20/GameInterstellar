@@ -453,12 +453,14 @@
     }
 
     #comms-tip-card {
-      background: linear-gradient(165deg, rgba(20, 33, 61, 0.9), rgba(0, 0, 0, 0.92));
-      border: 1px solid var(--amber);
-      border-left: 4px solid var(--amber);
-      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.84);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid #14213D;
+      border-left: 3px solid var(--amber);
+      border-radius: 3px;
       padding: 9px 11px;
-      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.8);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.82);
       pointer-events: auto;
     }
     .comms-head {
@@ -472,14 +474,112 @@
       margin-bottom: 4px;
     }
     .comms-step {
-      background: rgba(252, 163, 17, 0.18);
-      border: 1px solid rgba(252, 163, 17, 0.5);
+      background: rgba(252, 163, 17, 0.16);
+      border: 1px solid rgba(252, 163, 17, 0.45);
       padding: 1px 6px;
       border-radius: 2px;
     }
-    #tip-title { font-size: 11px; font-weight: 700; color: var(--white); margin-bottom: 3px; }
-    #tip-body { font-size: 10px; line-height: 1.4; color: var(--dim); margin-bottom: 7px; }
-    .comms-actions { display: flex; justify-content: space-between; gap: 8px; }
+    #tip-title { font-size: 11px; font-weight: 800; color: var(--white); margin-bottom: 3px; letter-spacing: 0.04em; }
+    #tip-body { font-size: 9.5px; line-height: 1.4; color: var(--platinum); opacity: 0.86; margin-bottom: 6px; }
+    .tip-progress-track {
+      width: 100%;
+      height: 5px;
+      background: rgba(20, 33, 61, 0.72);
+      border: 1px solid #14213D;
+      border-radius: 2px;
+      overflow: hidden;
+      margin-bottom: 6px;
+    }
+    #tip-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #14213D, #FCA311);
+      transition: width 0.14s ease-out;
+    }
+    .comms-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+    #orion-advisory-banner {
+      background: rgba(0, 0, 0, 0.88);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid #14213D;
+      border-left: 3px solid #00F5D4;
+      border-radius: 3px;
+      padding: 8px 10px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.82);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+    .adv-tag { font-size: 8.5px; font-weight: 800; letter-spacing: 0.14em; color: #00F5D4; margin-bottom: 2px; }
+    .adv-text { font-size: 9.5px; line-height: 1.38; color: var(--platinum); }
+
+    .streak-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 2px;
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      background: rgba(20, 33, 61, 0.55);
+      border: 1px solid #14213D;
+      color: var(--platinum);
+    }
+    .streak-pill.active {
+      border-color: #FCA311;
+      background: rgba(252, 163, 17, 0.16);
+      color: #FCA311;
+    }
+
+    /* Interactive Diegetic Field Manual (#overlay-manual) */
+    #manual-card {
+      position: relative;
+      width: min(780px, 95vw);
+      max-height: 90vh;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(252, 163, 17, 0.45) rgba(0, 0, 0, 0.4);
+      background: rgba(0, 0, 0, 0.88);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid #14213D;
+      border-left: 2px solid #FCA311;
+      border-radius: 3px;
+      padding: 18px 22px;
+      box-shadow: 0 24px 68px rgba(0, 0, 0, 0.9);
+      text-align: left;
+    }
+    #manual-card::-webkit-scrollbar { width: 5px; height: 5px; }
+    #manual-card::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.45); }
+    #manual-card::-webkit-scrollbar-thumb { background: rgba(252, 163, 17, 0.48); border-radius: 3px; }
+    .manual-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .manual-box {
+      background: rgba(20, 33, 61, 0.36);
+      border: 1px solid #14213D;
+      border-left: 2px solid #FCA311;
+      border-radius: 3px;
+      padding: 10px 12px;
+      font-size: 10.5px;
+      line-height: 1.48;
+      color: var(--platinum);
+    }
+    .manual-box h4 {
+      margin: 0 0 5px;
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      color: var(--amber);
+      text-transform: uppercase;
+    }
+    @media (max-width: 720px) {
+      .manual-grid { grid-template-columns: 1fr; }
+    }
 
     .key-badge {
       display: inline-block;
@@ -1653,6 +1753,7 @@
           <span>SYSTEMS &amp; LEDGER</span>
           <div class="quick-pills">
             <button id="btn-hud-audio" class="hud-btn-mini" title="Audio Mute [M]">SFX: ON</button>
+            <button id="btn-hud-manual" class="hud-btn-mini" title="Field Manual [H]">[H]</button>
             <button id="btn-hud-telemetry" class="hud-btn-mini" title="Telemetry [F3]">F3</button>
             <button id="btn-menu" class="hud-btn-mini" title="Pause [ESC]">ESC</button>
           </div>
@@ -1681,16 +1782,22 @@
 
     <div class="hud-bottom">
       <div class="bottom-left-col">
+        <div id="orion-advisory-banner" class="hidden">
+          <div class="adv-tag" id="advisory-tag">ORION FIELD ADVISORY</div>
+          <div class="adv-text" id="advisory-text"></div>
+        </div>
+
         <div id="comms-tip-card" class="hidden">
           <div class="comms-head">
             <span>ORION COMMS // FLIGHT BRIEF</span>
             <span class="comms-step" id="tip-step">1/5</span>
           </div>
-          <div id="tip-title">6-DOF FLIGHT &amp; BOOST</div>
-          <div id="tip-body">Use WASD to thrust, SPACE/CTRL for vertical strafe, and SHIFT for Overdrive Boost.</div>
+          <div id="tip-title">6-DOF THRUST CHECK</div>
+          <div id="tip-body">Apply WASD / SPACE / CTRL thrust for 1.5s cumulative to stabilize exit vector.</div>
+          <div class="tip-progress-track"><div id="tip-progress-fill"></div></div>
           <div class="comms-actions">
-            <button id="btn-tip-skip" class="hud-btn-mini" style="color:var(--platinum); border-color:rgba(229,229,229,0.35);">SKIP TOUR</button>
-            <button id="btn-tip-next" class="hud-btn-mini">NEXT</button>
+            <span style="font-size:8.5px; color:var(--dim); letter-spacing:0.08em;" id="tip-pct-lbl">0%</span>
+            <button id="btn-tip-skip" class="hud-btn-mini" style="color:var(--platinum); border-color:#14213D;">SKIP ONBOARDING</button>
           </div>
         </div>
 
@@ -2084,7 +2191,10 @@
           <div class="drydock-section" style="border-color:#14213D;">
             <div class="drydock-sec-title">
               <span>STATION CONTRACTS &amp; ORION CHRONICLES</span>
-              <button class="btn-profile" id="btn-rotate-contracts">CYCLE BOARD</button>
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <span class="streak-pill" id="contract-streak-pill">STREAK: 0/3</span>
+                <button class="btn-profile" id="btn-rotate-contracts">CYCLE BOARD</button>
+              </div>
             </div>
             <div class="contract-list" id="contract-list"></div>
           </div>
@@ -2130,8 +2240,86 @@
       </div>
       <div class="menu-actions">
         <button id="btn-pause-resume" class="btn-primary">RESUME [ESC]</button>
+        <button id="btn-pause-replay-tour" class="btn-secondary">REPLAY TUTORIAL</button>
+        <button id="btn-pause-manual" class="btn-secondary">FIELD MANUAL [H]</button>
         <button id="btn-pause-controls" class="btn-secondary">CONTROLS</button>
         <button id="btn-pause-mainmenu" class="btn-secondary">SAVE &amp; MAIN MENU</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Diegetic Field Manual (H Key) -->
+  <div id="overlay-manual" class="overlay-screen hidden" style="z-index:42;">
+    <div id="manual-card">
+      <span class="dock-tick tl"></span><span class="dock-tick tr"></span>
+      <span class="dock-tick bl"></span><span class="dock-tick br"></span>
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+        <div>
+          <div class="brand-sub" style="margin-bottom:2px;">ORION TACTICAL DATABASE // REV 4.2</div>
+          <h2 class="brand-title" style="font-size:20px; margin:0;">PILOT <span>FIELD MANUAL</span></h2>
+        </div>
+        <button id="btn-close-manual" class="btn-primary">CLOSE [H]</button>
+      </div>
+
+      <div class="modal-tabs">
+        <div class="tab-group">
+          <button class="tab-btn active" data-manual-tab="0">1. FLIGHT &amp; 6-DOF PHYSICS</button>
+          <button class="tab-btn" data-manual-tab="1">2. CAPACITOR &amp; THERMAL RULES</button>
+          <button class="tab-btn" data-manual-tab="2">3. UNKNOWN SECTOR REGIONS</button>
+          <button class="tab-btn" data-manual-tab="3">4. STAR-FORGE PROGRESSION</button>
+        </div>
+      </div>
+
+      <div id="manual-pane-0">
+        <div class="manual-grid">
+          <div class="manual-box">
+            <h4>MASS-COUPLED NEWTONIAN INERTIA</h4>
+            <p>Total ship mass updates every frame: <strong>M_total = M_hull + 0.25 &times; CargoWeight</strong> (Vanguard 10t, Specter 8t, Titan 28t). Heavy Titanium (1.0), Helium-3 (1.5), and Aether Crystals (2.0) lengthen braking distances and dampen angular turn authority.</p>
+          </div>
+          <div class="manual-box">
+            <h4>FLIGHT ASSIST [Z] &amp; CONTROLS</h4>
+            <p>Toggle <strong>FA-ON / FA-OFF [Z]</strong> to switch between damped counter-thrust and pure momentum drift. Use <strong>WASD</strong> + <strong>SPACE/CTRL</strong> to thrust, <strong>MOUSE</strong> + <strong>Q/E</strong> to rotate, <strong>SHIFT</strong> to Boost, <strong>F</strong> to Mine, <strong>LMB/C</strong> for Pulse Cannons, and <strong>B</strong> to Dock (&lt;45m, &lt;12 u/s).</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="manual-pane-1" class="hidden">
+        <div class="manual-grid">
+          <div class="manual-box">
+            <h4>CAPACITOR &amp; REGENERATIVE SHIELDS</h4>
+            <p>Reactor Capacitor recharges at <strong>14/s</strong> base. Shift Overdrive, <strong>[F]</strong> Mining Laser (13/s), <strong>[TAB]</strong> Sonar (20), and <strong>[LMB/C]</strong> Pulse Cannons (6/volley) draw power. Energy Shields absorb hits first and regenerate at <strong>12 SP/s</strong> (-4 Cap/s) after <strong>3.5s</strong> out of combat when Capacitor &gt; 25%.</p>
+          </div>
+          <div class="manual-box">
+            <h4>THERMAL HEAT &amp; EMERGENCY VENT</h4>
+            <p>Continuous Boost (+39%/s), Mining Laser (+35%/s), and Pulse Shots (+4%/volley) raise core Thermal Heat. Exceeding <strong>85%</strong> triggers audible alarms; reaching <strong>100%</strong> forces a <strong>3.0s Emergency Vent lockout</strong> cutting Boost, Mining, and Cannons until heat cools below 50%.</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="manual-pane-2" class="hidden">
+        <div class="manual-grid">
+          <div class="manual-box">
+            <h4>INNER SECTORS &amp; KELP NEBULA</h4>
+            <p><strong>Central Orbital Station:</strong> Safe Drydock (&lt;45m, &lt;12 u/s), Refinery, and Star-Forge Ring.<br/><strong>Shallow Asteroid Belt:</strong> High Titanium density for early sorties.<br/><strong>Crystalline Kelp Nebula:</strong> Dense spores restrict visibility and apply -1.5/s Capacitor static drain below Sonar LV 2.</p>
+          </div>
+          <div class="manual-box">
+            <h4>GRAVEYARD &amp; MAGNETAR TRENCH</h4>
+            <p><strong>Leviathan Derelict Graveyard:</strong> Periodic EMP arc-discharge hazards drain Capacitor and shields; scan Black-Box beacons with TAB within 80m for 220 CR.<br/><strong>Abyssal Magnetar Trench:</strong> EM shear pulls vessels, cycles Calm (2&times; Aether) / Surge windows every 45s, and hosts autonomous Defense Drones dropping Ancient Core Shards (180 CR).</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="manual-pane-3" class="hidden">
+        <div class="manual-grid">
+          <div class="manual-box">
+            <h4>STAR-FORGE &amp; UPGRADE ECONOMICS</h4>
+            <p>Module upgrades follow <strong>BaseCost &times; 1.85^(L-1)</strong> across Tiers 1–5. Constructing <strong>Segment 8</strong> of the 12-segment Star-Forge Ring permanently grants a <strong>+25% Refinery Credit Bonus</strong> on Titanium (15 CR), Helium-3 (45 CR), Aether (140 CR), and Ancient Core Shards (180 CR).</p>
+          </div>
+          <div class="manual-box">
+            <h4>CONTRACTS &amp; SAFE SORTIE STREAK</h4>
+            <p>Three rotating assignments (Survey Recon, Bulk Logistics, Trench Pacification) track live objectives and award bonus Credits + ore when claimed in Drydock Tab 5. Returning safely for <strong>3+ consecutive sorties</strong> without 0-HP Escape Pod recovery activates a <strong>+15% Contract Streak Bonus</strong>.</p>
+          </div>
+        </div>
       </div>
     </div>
   </div>

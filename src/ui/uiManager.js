@@ -32,7 +32,12 @@ import {
   contributeMineral,
   contributeAllMinerals,
   advanceOnboardingStep,
+  getOnboardingStepProgress,
+  replayOnboarding,
   skipOnboarding,
+  getContractStreakMultiplier,
+  recordSafeDockingSortie,
+  claimContract,
   rotateContracts,
   advanceContract,
   subscribeState
@@ -54,6 +59,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     btnSkipIntro: document.getElementById('btn-skip-intro'),
     overlayMenu: document.getElementById('overlay-menu'),
     overlayDrydock: document.getElementById('overlay-drydock'),
+    overlayManual: document.getElementById('overlay-manual'),
     overlayPause: document.getElementById('overlay-pause'),
     overlayControls: document.getElementById('overlay-controls'),
     inputCallsign: document.getElementById('input-callsign'),
@@ -84,6 +90,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   const trackedRafs = new Set();
   let launchSpooling = false;
   let displayedCredits = STATE.credits || 0;
+  let advisoryTimer = 0;
   const ARC_FLANK_LEN = 158;
   const LOCK_RING_LEN = 176;
 
@@ -319,6 +326,18 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     });
   }
 
+  function showFieldAdvisory(tag, text) {
+    const banner = document.getElementById('orion-advisory-banner');
+    const tagEl = document.getElementById('advisory-tag');
+    const textEl = document.getElementById('advisory-text');
+    if (!banner || !tagEl || !textEl) return;
+    tagEl.textContent = `ORION // ${tag}`;
+    textEl.textContent = text;
+    banner.classList.remove('hidden');
+    advisoryTimer = 5.5;
+    audio.playSelectionTick(true);
+  }
+
   function renderOnboardingTip() {
     if (STATE.tourCompleted || !STATE.playing) {
       dom.commsTipCard.classList.add('hidden');
@@ -329,7 +348,11 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     document.getElementById('tip-step').textContent = `${idx + 1}/${ONBOARDING_TIPS.length}`;
     document.getElementById('tip-title').textContent = tip.title;
     document.getElementById('tip-body').textContent = tip.body;
-    document.getElementById('btn-tip-next').textContent = idx === ONBOARDING_TIPS.length - 1 ? 'FINISH' : 'NEXT';
+    const pct = Math.round(getOnboardingStepProgress() * 100);
+    const fillEl = document.getElementById('tip-progress-fill');
+    const pctEl = document.getElementById('tip-pct-lbl');
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (pctEl) pctEl.textContent = `PROGRESS ${pct}%`;
     dom.commsTipCard.classList.remove('hidden');
   }
 
@@ -409,14 +432,39 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       });
     });
 
+    const streakMult = getContractStreakMultiplier();
+    const safeCount = STATE.safeSorties || 0;
+    const streakPillEl = document.getElementById('contract-streak-pill');
+    if (streakPillEl) {
+      streakPillEl.textContent = streakMult > 1
+        ? `STREAK: ${safeCount} SORTIES (+15% BONUS)`
+        : `SAFE SORTIES: ${safeCount}/3 (+15% @ 3)`;
+      streakPillEl.classList.toggle('active', streakMult > 1);
+    }
+
     const contractCards = STATE.contracts.map((c, idx) => {
       const pctC = Math.min(100, Math.round((c.progress / c.target) * 100));
+      const ready = c.progress >= c.target;
+      const bonusCredit = Math.round(c.reward * streakMult);
+      const resParts = [];
+      if (c.bonusRes?.[0]) resParts.push(`+${c.bonusRes[0]} Ti`);
+      if (c.bonusRes?.[1]) resParts.push(`+${c.bonusRes[1]} He3`);
+      if (c.bonusRes?.[2]) resParts.push(`+${c.bonusRes[2]} Ae`);
+      const resText = resParts.length ? ` • ${resParts.join(' ')}` : '';
       return `
-        <div class="contract-card" style="--stagger:${idx};">
-          <div class="contract-head"><span>${c.title}</span><span style="color:var(--amber);">+${c.reward} CR</span></div>
+        <div class="contract-card" style="--stagger:${idx}; ${ready ? 'border-color:#00F5D4;' : ''}">
+          <div class="contract-head">
+            <span><em style="color:var(--cyan); font-style:normal; font-size:9px; margin-right:6px;">${c.category || 'ASSIGNMENT'}</em>${c.title}</span>
+            <span style="color:var(--amber);">+${bonusCredit} CR${resText}</span>
+          </div>
           <div class="contract-desc">${c.desc}</div>
-          <div class="stat-row" style="font-size:10px;"><span>PROGRESS</span><span>${c.progress} / ${c.target}</span></div>
-          <div class="bar-wrap" style="margin-bottom:0;"><div class="bar-fill" style="width:${pctC}%; background:var(--amber);"></div></div>
+          <div class="stat-row" style="font-size:10px;">
+            <span>PROGRESS: ${c.progress} / ${c.target}</span>
+            ${ready
+              ? `<button class="btn-profile primary-prof" data-claim-contract="${idx}" style="border-color:#00F5D4; color:#00F5D4;">CLAIM REWARD</button>`
+              : `<span style="color:var(--dim);">${pctC}%</span>`}
+          </div>
+          <div class="bar-wrap" style="margin-bottom:0; margin-top:4px;"><div class="bar-fill" style="width:${pctC}%; background:${ready ? '#00F5D4' : 'var(--amber)'};"></div></div>
         </div>
       `;
     });
@@ -432,7 +480,15 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
         </div>
       </div>
     `);
-    document.getElementById('contract-list').innerHTML = contractCards.join('');
+    const listBox = document.getElementById('contract-list');
+    listBox.innerHTML = contractCards.join('');
+    listBox.querySelectorAll('[data-claim-contract]').forEach((btn) => {
+      btn.addEventListener('mouseenter', () => audio.playHoverTick());
+      btn.addEventListener('click', () => {
+        audio.unlock();
+        claimContract(Number(btn.dataset.claimContract));
+      });
+    });
     const bayLbl = document.getElementById('drydock-bay-lbl');
     if (bayLbl) {
       const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
@@ -453,6 +509,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     STATE.drydockOpen = true;
     STATE.playing = false;
     STATE.miningActive = false;
+    recordSafeDockingSortie();
     advanceStationMarket();
     advanceOnboardingStep(4);
     setDrydockTab(tab);
@@ -477,6 +534,41 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     }
   }
 
+  function setManualTab(idx) {
+    document.querySelectorAll('[data-manual-tab]').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.manualTab) === idx);
+    });
+    for (let i = 0; i < 4; i++) {
+      const p = document.getElementById(`manual-pane-${i}`);
+      if (p) p.classList.toggle('hidden', i !== idx);
+    }
+  }
+
+  function toggleFieldManual(forceOpen = null) {
+    if (!dom.overlayManual) return;
+    if (cinematicPhase !== 'ACTIVE_FLIGHT') return;
+    const nextOpen = forceOpen !== null ? Boolean(forceOpen) : !STATE.manualOpen;
+    if (nextOpen === STATE.manualOpen) return;
+    STATE.manualOpen = nextOpen;
+    audio.unlock();
+    audio.playSelectionTick(nextOpen);
+    if (nextOpen) {
+      STATE.playing = false;
+      STATE.miningActive = false;
+      STATE.pulseFiring = false;
+      STATE.paused = false;
+      dom.overlayPause.classList.add('hidden');
+      dom.overlayManual.classList.remove('hidden');
+      flight.exitSafePointerLock();
+    } else {
+      dom.overlayManual.classList.add('hidden');
+      if (!STATE.drydockOpen && !STATE.paused && dom.overlayMenu.classList.contains('hidden')) {
+        STATE.playing = true;
+        renderOnboardingTip();
+        flight.requestSafePointerLock();
+      }
+    }
+  }
   function openPauseMenu() {
     if (STATE.paused) return;
     STATE.paused = true;
@@ -497,7 +589,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     STATE.controlsOpen = false;
     dom.overlayPause.classList.add('hidden');
     dom.overlayControls.classList.add('hidden');
-    if (!STATE.drydockOpen && dom.overlayMenu.classList.contains('hidden')) {
+    if (!STATE.drydockOpen && !STATE.manualOpen && dom.overlayMenu.classList.contains('hidden')) {
       STATE.playing = true;
       renderOnboardingTip();
       flight.requestSafePointerLock();
@@ -580,10 +672,13 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     STATE.launching = false;
     STATE.paused = false;
     STATE.drydockOpen = false;
+    STATE.manualOpen = false;
     STATE.miningActive = false;
     dom.commsTipCard.classList.add('hidden');
+    document.getElementById('orion-advisory-banner')?.classList.add('hidden');
     dom.overlayPause.classList.add('hidden');
     dom.overlayDrydock.classList.add('hidden');
+    dom.overlayManual?.classList.add('hidden');
     dom.overlayControls.classList.add('hidden');
     triggerDockDeployment();
     refreshPilotUI();
@@ -1155,6 +1250,17 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       STATE.damageFlash = Math.max(0, STATE.damageFlash - dt * 2.2);
       dom.damageFlash.style.opacity = String(STATE.damageFlash);
     }
+    if (!STATE.tourCompleted && STATE.playing) {
+      const pct = Math.round(getOnboardingStepProgress() * 100);
+      const fillEl = document.getElementById('tip-progress-fill');
+      const pctEl = document.getElementById('tip-pct-lbl');
+      if (fillEl) fillEl.style.width = `${pct}%`;
+      if (pctEl) pctEl.textContent = `PROGRESS ${pct}%`;
+    }
+    if (advisoryTimer > 0) {
+      advisoryTimer -= dt;
+      if (advisoryTimer <= 0) document.getElementById('orion-advisory-banner')?.classList.add('hidden');
+    }
     if (toastTimer > 0) {
       toastTimer -= dt;
       if (toastTimer <= 0) dom.toast.style.opacity = '0';
@@ -1180,11 +1286,16 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
       }
     } else if (type === 'contractComplete') {
       audio.playContractChime();
+    } else if (type === 'contractReady') {
+      audio.playPurchaseChime();
+    } else if (type === 'advisory') {
+      showFieldAdvisory(payload.tag, payload.text);
     } else if (type === 'purchase') {
       audio.playPurchaseChime();
     } else if (type === 'toast') {
       showToast(payload.message);
     } else if (type === 'onboarding') {
+      if (payload?.advanced) audio.playContractChime();
       renderOnboardingTip();
     } else if (type === 'hudUpdate') {
       updateHudCargoAndForge();
@@ -1313,13 +1424,26 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   });
   dom.btnLaunch.addEventListener('click', launchFlight);
 
-  document.getElementById('btn-tip-next').addEventListener('click', () => {
-    audio.unlock();
-    advanceOnboardingStep(null);
-  });
   document.getElementById('btn-tip-skip').addEventListener('click', () => {
     audio.unlock();
     skipOnboarding();
+  });
+
+  document.getElementById('btn-close-manual')?.addEventListener('click', () => toggleFieldManual(false));
+  document.getElementById('btn-hud-manual')?.addEventListener('click', () => toggleFieldManual());
+  document.getElementById('btn-pause-manual')?.addEventListener('click', () => toggleFieldManual(true));
+  document.getElementById('btn-pause-replay-tour')?.addEventListener('click', () => {
+    audio.unlock();
+    audio.playSelectionTick(true);
+    replayOnboarding();
+    resumeFromPause();
+  });
+  document.querySelectorAll('[data-manual-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      audio.unlock();
+      audio.playSelectionTick(false);
+      setManualTab(Number(btn.dataset.manualTab));
+    });
   });
 
   DRYDOCK_TABS.forEach((t) => {
@@ -1444,6 +1568,8 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     if (STATE.controlsOpen) {
       STATE.controlsOpen = false;
       dom.overlayControls.classList.add('hidden');
+    } else if (STATE.manualOpen) {
+      toggleFieldManual(false);
     } else if (STATE.drydockOpen) {
       closeDrydock();
     } else if (STATE.paused) {
@@ -1487,6 +1613,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     closeDrydock,
     openPauseMenu,
     resumeFromPause,
+    toggleFieldManual,
     updateSonarList,
     updateFrame,
     isCallsignFocused,

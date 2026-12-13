@@ -5,6 +5,8 @@ import {
   SCRATCH,
   recomputeProgression,
   advanceOnboardingStep,
+  getCargoTotal,
+  triggerFieldAdvisory,
   advanceContract,
   useRepairKit,
   emitStateChange
@@ -94,6 +96,7 @@ flight.attachInputs({
     emitStateChange('toast', { message: STATE.flightAssist ? 'FLIGHT ASSIST: ON' : 'FLIGHT ASSIST: OFF (NEWTONIAN DRIFT)' });
   },
   onToggleTelemetry: (shiftKey) => telemetry.toggle(shiftKey),
+  onToggleManual: () => ui.toggleFieldManual(),
   onRepairKit: () => useRepairKit(),
   onToggleAudio: () => ui.toggleAudioMute(),
   onToggleFloodlight: () => world.toggleFloodlights(),
@@ -149,10 +152,20 @@ function tick(now) {
   if (STATE.playing && !STATE.tourCompleted) {
     if (STATE.tourStep === 0 && SCRATCH.thrust.lengthSq() > 0.001) {
       STATE.thrustAccumTime += dt;
-      if (STATE.thrustAccumTime > 0.45) advanceOnboardingStep(0);
-    } else if (STATE.tourStep === 1 && (Math.abs(STATE.angVel.x) + Math.abs(STATE.angVel.y) + Math.abs(STATE.angVel.z) > 0.12)) {
+      if (STATE.thrustAccumTime >= 1.5) advanceOnboardingStep(0);
+    } else if (STATE.tourStep === 1 && STATE.rotAccumRad >= Math.PI / 4) {
       advanceOnboardingStep(1);
+    } else if (STATE.tourStep === 3 && (STATE.cargo[0] >= 15 || STATE.tourTitanium >= 15)) {
+      advanceOnboardingStep(3);
     }
+  }
+
+  // Contextual one-time ORION Field Advisories during active flight
+  if (STATE.playing) {
+    if (getCargoTotal() / Math.max(1, STATE.cargoCapacity) > 0.75) triggerFieldAdvisory('cargoMass');
+    if (STATE.heat > 80) triggerFieldAdvisory('overheat');
+    if (STATE.currentRegion === 'KELP_NEBULA') triggerFieldAdvisory('kelpNebula');
+    if (STATE.currentRegion === 'MAGNETAR_TRENCH' || STATE.droneThreatActive) triggerFieldAdvisory('magnetar');
   }
 
   const wantsMining =
@@ -168,7 +181,10 @@ function tick(now) {
   });
   combat.update(dt, wantsMining);
 
-  if (dForge > 54) STATE.dockAutoSuppressed = false;
+  if (dForge > 54) {
+    STATE.dockAutoSuppressed = false;
+    if (STATE.playing) STATE.sortieActive = true;
+  }
   if (STATE.playing && dForge <= CONFIG.world.dockMaxRange && curSpd < CONFIG.world.dockMaxSpeed && !STATE.drydockOpen && !STATE.dockAutoSuppressed) {
     ui.openDrydock('refinery');
   }

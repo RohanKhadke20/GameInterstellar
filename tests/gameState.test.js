@@ -44,7 +44,18 @@ import {
   computeShieldRegenStep,
   computePulseBoltDamage,
   tryConsumePulseShot,
-  sellAncientShards
+  sellAncientShards,
+  ONBOARDING_TIPS,
+  advanceOnboardingStep,
+  getOnboardingStepProgress,
+  replayOnboarding,
+  skipOnboarding,
+  triggerFieldAdvisory,
+  generateContracts,
+  advanceContract,
+  claimContract,
+  getContractStreakMultiplier,
+  recordSafeDockingSortie
 } from '../src/state/gameState.js';
 
 function createLocalStorageMock() {
@@ -649,6 +660,119 @@ describe('Astrolith gameState core logic', () => {
       expect(sellAncientShards()).toBe(360);
       expect(STATE.ancientShards).toBe(0);
       expect(STATE.credits).toBe(360);
+    });
+  });
+
+  describe('Onboarding Pipeline, Contextual Advisories & Contract Streak Math', () => {
+    it('gates 5-step onboarding actions, tracks live progress, and supports skip + replay', () => {
+      expect(ONBOARDING_TIPS).toHaveLength(5);
+      expect(STATE.tourStep).toBe(0);
+      expect(STATE.tourCompleted).toBe(false);
+
+      // Step 0 progress tracks 1.5s cumulative thrust
+      STATE.thrustAccumTime = 0.75;
+      expect(getOnboardingStepProgress()).toBeCloseTo(0.5, 4);
+      expect(advanceOnboardingStep(1)).toBe(false); // mismatched step rejected
+      expect(advanceOnboardingStep(0)).toBe(true);
+      expect(STATE.tourStep).toBe(1);
+
+      // Step 1 tracks 45 deg (PI/4 rad) attitude rotation
+      STATE.rotAccumRad = Math.PI / 8;
+      expect(getOnboardingStepProgress()).toBeCloseTo(0.5, 4);
+      expect(advanceOnboardingStep(1)).toBe(true);
+      expect(STATE.tourStep).toBe(2);
+
+      // Step 2 -> 3 -> 4 -> completed
+      expect(advanceOnboardingStep(2)).toBe(true);
+      STATE.cargo[0] = 7;
+      expect(getOnboardingStepProgress()).toBeCloseTo(7 / 15, 4);
+      expect(advanceOnboardingStep(3)).toBe(true);
+      expect(advanceOnboardingStep(4)).toBe(true);
+      expect(STATE.tourCompleted).toBe(true);
+
+      // Replay Tutorial resets progress cleanly
+      replayOnboarding();
+      expect(STATE.tourCompleted).toBe(false);
+      expect(STATE.tourStep).toBe(0);
+      expect(STATE.thrustAccumTime).toBe(0);
+
+      skipOnboarding();
+      expect(STATE.tourCompleted).toBe(true);
+    });
+
+    it('triggers contextual ORION field advisories once and persists seen flags in localStorage', () => {
+      expect(triggerFieldAdvisory('cargoMass')).toBe(true);
+      expect(triggerFieldAdvisory('cargoMass')).toBe(false); // once only
+      expect(triggerFieldAdvisory('overheat')).toBe(true);
+      expect(triggerFieldAdvisory('kelpNebula')).toBe(true);
+      expect(triggerFieldAdvisory('magnetar')).toBe(true);
+      expect(triggerFieldAdvisory('unknownKey')).toBe(false);
+
+      // Confirm persisted across profile reload
+      persistProfiles();
+      STATE.seenAdvisories = { cargoMass: false, overheat: false, kelpNebula: false, magnetar: false };
+      expect(loadPilotProfile('TEST-PILOT')).toBe(true);
+      expect(STATE.seenAdvisories.cargoMass).toBe(true);
+      expect(STATE.seenAdvisories.magnetar).toBe(true);
+      expect(triggerFieldAdvisory('magnetar')).toBe(false);
+    });
+
+    it('awards Station Contract Credits + bonus resources upon claim and applies +15% streak bonus at 3+ safe sorties', () => {
+      selectShipClass('titan'); // 350 cargo capacity
+      STATE.contracts = [
+        {
+          id: 'c_drone',
+          category: 'TRENCH PACIFICATION',
+          kind: 'drone',
+          mineral: -1,
+          target: 2,
+          reward: 400,
+          bonusRes: [4, 2, 1],
+          title: 'TEST DRONE PURGE',
+          desc: 'Test',
+          progress: 0,
+          claimed: false
+        }
+      ];
+
+      // Cannot claim before objective is complete
+      expect(claimContract(0).claimed).toBe(false);
+
+      // Track live progress without auto-paying in deep space
+      advanceContract('drone', 1);
+      expect(STATE.contracts[0].progress).toBe(1);
+      expect(STATE.credits).toBe(0);
+      advanceContract('drone', 1);
+      expect(STATE.contracts[0].progress).toBe(2);
+      expect(STATE.credits).toBe(0);
+
+      // Reach 3 safe sorties => +15% streak multiplier
+      expect(getContractStreakMultiplier()).toBe(1.0);
+      for (let i = 0; i < 3; i++) {
+        STATE.sortieActive = true;
+        recordSafeDockingSortie();
+      }
+      expect(STATE.safeSorties).toBe(3);
+      expect(getContractStreakMultiplier()).toBe(1.15);
+
+      const claimed = claimContract(0);
+      expect(claimed.claimed).toBe(true);
+      expect(claimed.streakMult).toBe(1.15);
+      expect(claimed.creditsAwarded).toBe(460); // round(400 * 1.15)
+      expect(claimed.resourcesAwarded).toEqual([4, 2, 1]);
+      expect(STATE.credits).toBe(460);
+      expect(STATE.cargo).toEqual([4, 2, 1]);
+      expect(STATE.contracts[0].progress).toBe(0);
+
+      // Rotating generator covers all 3 contract categories
+      const rotated = generateContracts(0);
+      expect(rotated).toHaveLength(3);
+      expect(rotated.map((c) => c.category)).toEqual(['SURVEY RECON', 'BULK LOGISTICS', 'TRENCH PACIFICATION']);
+
+      // Emergency Escape Pod recovery resets safe sortie streak to 0
+      executeEmergencyRecovery();
+      expect(STATE.safeSorties).toBe(0);
+      expect(getContractStreakMultiplier()).toBe(1.0);
     });
   });
 });
