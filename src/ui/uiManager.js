@@ -185,7 +185,7 @@ export function createUIManager({ world, audio, flight }) {
       dom.blackoutIntegrityVal.textContent = '11% — ANOMALY SURGE';
       dom.blackoutIntegrityFill.style.width = '11%';
       audio.playRebootWarning(false);
-    }, 100);
+    }, 80);
 
     scheduleTimer(() => {
       cinematicPhase = 'ORION_REBOOT';
@@ -194,8 +194,8 @@ export function createUIManager({ world, audio, flight }) {
       dom.blackoutLine1.classList.add('visible');
       dom.blackoutPhaseTag.textContent = 'SIGNAL INTRUSION';
       dom.blackoutIntegrityFill.style.width = '16%';
-      audio.playStaticPulse(0.45);
-    }, 1150);
+      audio.playStaticPulse(0.32);
+    }, 820);
 
     scheduleTimer(() => {
       dom.blackoutLine2.textContent = '[ORION // REBOOTING]: "Pilot identity confirmed. Welcome back, Commander. Structural integrity at 23 percent. Emergency containment holding."';
@@ -206,11 +206,11 @@ export function createUIManager({ world, audio, flight }) {
       dom.blackoutIntegrityFill.style.width = '23%';
       audio.playRebootWarning(true);
       dom.overlayBlackout.classList.add('iris-open');
-    }, 2200);
+    }, 1550);
 
     scheduleTimer(() => {
       enterDocksideOrbit(false);
-    }, 3300);
+    }, 2400);
   }
 
   function showToast(msg) {
@@ -220,9 +220,12 @@ export function createUIManager({ world, audio, flight }) {
   }
 
   function syncAudioButtons() {
-    const txt = STATE.audioEnabled ? 'SFX: ON' : 'SFX: OFF';
-    document.getElementById('btn-hud-audio').textContent = txt;
-    document.getElementById('btn-menu-audio').textContent = txt;
+    document.getElementById('btn-hud-audio').textContent = STATE.audioEnabled ? 'SFX: ON' : 'SFX: OFF';
+    const menuAudioBtn = document.getElementById('btn-menu-audio');
+    if (menuAudioBtn) {
+      menuAudioBtn.textContent = STATE.audioEnabled ? 'AMBIENT AUDIO: ON' : 'AMBIENT AUDIO: OFF';
+      menuAudioBtn.classList.toggle('active', STATE.audioEnabled);
+    }
     const rmBtn = document.getElementById('btn-pause-reduced-motion');
     if (rmBtn) {
       rmBtn.textContent = STATE.reducedMotion ? 'REDUCED MOTION: ON' : 'REDUCED MOTION: OFF';
@@ -488,13 +491,13 @@ export function createUIManager({ world, audio, flight }) {
     launchSpooling = true;
     dom.btnLaunch.disabled = true;
     audio.playSelectionTick(true);
-    audio.playOverdriveLaunch(2.9);
+    audio.playOverdriveLaunch(2.35);
 
     dom.launchCapWrap.classList.remove('hidden');
     scheduleRaf(() => dom.launchCapWrap.classList.add('active'));
 
     const chargeStart = performance.now();
-    const chargeMs = 540;
+    const chargeMs = 420;
     const stepCharge = (now) => {
       if (!launchSpooling) return;
       const p = Math.min(1, (now - chargeStart) / chargeMs);
@@ -1086,7 +1089,7 @@ export function createUIManager({ world, audio, flight }) {
   // Blackout / Reboot Intro Skip Listeners & Drydock Tab Hotkeys (1-5)
   const onIntroKeyDown = (e) => {
     if (cinematicPhase === 'BOOT_BLACKOUT' || cinematicPhase === 'ORION_REBOOT') {
-      if (e.code === 'Space' || e.code === 'Enter') {
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         skipIntro();
       }
@@ -1106,13 +1109,58 @@ export function createUIManager({ world, audio, flight }) {
   dom.btnSkipIntro.addEventListener('click', (e) => { e.stopPropagation(); skipIntro(); });
   window.addEventListener('keydown', onIntroKeyDown);
 
+  const SHIP_COMPARE_STATS = {
+    vanguard: { thrust: 45, cargo: 120, hull: 100, mining: 1.0 },
+    titan: { thrust: 28, cargo: 350, hull: 220, mining: 1.35 },
+    specter: { thrust: 52, cargo: 80, hull: 130, mining: 1.1 }
+  };
+
+  function clearShipDeltaIndicators() {
+    document.querySelectorAll('#ship-selector .ship-stat-delta').forEach((el) => {
+      el.textContent = '';
+      el.classList.remove('pos', 'neg', 'eq');
+    });
+  }
+
+  function showShipDeltaComparison(card, candidateKey) {
+    clearShipDeltaIndicators();
+    const base = SHIP_COMPARE_STATS[STATE.shipClass] || SHIP_COMPARE_STATS.vanguard;
+    const cand = SHIP_COMPARE_STATS[candidateKey];
+    if (!cand || candidateKey === STATE.shipClass) return;
+
+    card.querySelectorAll('.ship-stat-delta').forEach((el) => {
+      const key = el.dataset.stat;
+      if (!key) return;
+      const diff = cand[key] - base[key];
+      if (Math.abs(diff) < 0.001) {
+        el.textContent = '0';
+        el.classList.add('eq');
+        return;
+      }
+      const isPos = diff > 0;
+      el.classList.add(isPos ? 'pos' : 'neg');
+      if (key === 'mining') {
+        const pct = Math.round(diff * 100);
+        el.textContent = `${isPos ? '+' : ''}${pct}%`;
+      } else {
+        el.textContent = `${isPos ? '+' : ''}${Math.round(diff)}`;
+      }
+    });
+  }
+
   document.querySelectorAll('#ship-selector .ship-card').forEach((card) => {
+    card.addEventListener('mouseenter', () => {
+      audio.playHoverTick();
+      showShipDeltaComparison(card, card.dataset.ship);
+    });
+    card.addEventListener('mouseleave', clearShipDeltaIndicators);
     card.addEventListener('click', () => {
       audio.unlock();
       audio.playSelectionTick(true);
       const k = card.dataset.ship;
       if (!SHIP_CLASSES[k]) return;
       STATE.shipClass = k;
+      clearShipDeltaIndicators();
       world.triggerHullMaterialize(k);
       recomputeProgression(false);
       STATE.hull = STATE.maxHull;

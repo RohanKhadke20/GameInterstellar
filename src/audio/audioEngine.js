@@ -24,6 +24,12 @@ export class ProceduralAudioEngine {
     this.magFilter = null;
     this.magGain = null;
     this.magLfo = null;
+    this.droneOsc1 = null;
+    this.droneOsc2 = null;
+    this.droneOsc3 = null;
+    this.droneFilter = null;
+    this.droneGain = null;
+    this.droneLfo = null;
     this.noiseBurstBuf = null;
     this.pinkNoiseBuf = null;
     this.cleanupTimers = new Set();
@@ -187,6 +193,46 @@ export class ProceduralAudioEngine {
       this.magOsc1.start();
       this.magOsc2.start();
       this.magLfo.start();
+
+      // 5. Deep-space harmonic ambient drone (subtle warm pad)
+      this.droneFilter = this.ctx.createBiquadFilter();
+      this.droneFilter.type = 'lowpass';
+      this.droneFilter.frequency.value = 185;
+      this.droneFilter.Q.value = 1.5;
+
+      this.droneGain = this.ctx.createGain();
+      this.droneGain.gain.value = 0.045;
+
+      this.droneOsc1 = this.ctx.createOscillator();
+      this.droneOsc1.type = 'sine';
+      this.droneOsc1.frequency.value = 55.0;
+
+      this.droneOsc2 = this.ctx.createOscillator();
+      this.droneOsc2.type = 'triangle';
+      this.droneOsc2.frequency.value = 82.41;
+
+      this.droneOsc3 = this.ctx.createOscillator();
+      this.droneOsc3.type = 'sine';
+      this.droneOsc3.frequency.value = 110.0;
+
+      this.droneLfo = this.ctx.createOscillator();
+      this.droneLfo.type = 'sine';
+      this.droneLfo.frequency.value = 0.18;
+      const droneLfoDepth = this.ctx.createGain();
+      droneLfoDepth.gain.value = 42;
+      this.droneLfo.connect(droneLfoDepth);
+      droneLfoDepth.connect(this.droneFilter.frequency);
+
+      this.droneOsc1.connect(this.droneFilter);
+      this.droneOsc2.connect(this.droneFilter);
+      this.droneOsc3.connect(this.droneFilter);
+      this.droneFilter.connect(this.droneGain);
+      this.droneGain.connect(this.masterGain);
+
+      this.droneOsc1.start();
+      this.droneOsc2.start();
+      this.droneOsc3.start();
+      this.droneLfo.start();
 
       this.initialized = true;
     } catch {
@@ -357,6 +403,23 @@ export class ProceduralAudioEngine {
     gain.connect(this.sfxBus);
     osc.start(now);
     osc.stop(now + 0.065);
+  }
+
+  playHoverTick() {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1120, now);
+    osc.frequency.exponentialRampToValueAtTime(1380, now + 0.024);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.024, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.028);
+    osc.connect(gain);
+    gain.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.032);
   }
 
   // Beat 2: Drydock deployment sonar chime
@@ -751,6 +814,10 @@ export class ProceduralAudioEngine {
       this.magOsc1?.stop();
       this.magOsc2?.stop();
       this.magLfo?.stop();
+      this.droneOsc1?.stop();
+      this.droneOsc2?.stop();
+      this.droneOsc3?.stop();
+      this.droneLfo?.stop();
       this.ctx.close();
     } catch {}
     this.ctx = null;

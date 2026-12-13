@@ -80,7 +80,7 @@ export function createWorldScene(canvas) {
   const scene = new THREE.Scene();
   const BOOT_FOG_DENSITY = 0.026;
   scene.fog = new THREE.FogExp2(0x050c19, BOOT_FOG_DENSITY);
-  const camera = new THREE.PerspectiveCamera(CONFIG.physics.baseFov, window.innerWidth / window.innerHeight, 0.25, 2900);
+  const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.25, 2900);
 
   const composer = new EffectComposer(renderer);
   const renderPass = new RenderPass(scene, camera);
@@ -864,10 +864,18 @@ export function createWorldScene(canvas) {
     titan: 0xfca311,
     specter: 0xff2a54
   };
+  const SHOWCASE_SHIP_DIST = {
+    vanguard: 12.6,
+    titan: 16.0,
+    specter: 11.6
+  };
+  const SHOWCASE_FOV = 50;
+  const FLIGHT_FOV = 65;
+
   const shipExterior = new THREE.Group();
   shipGroup.add(shipExterior);
-  const hullExtMat = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.38, metalness: 0.86, flatShading: true });
-  const trimExtMat = new THREE.MeshStandardMaterial({ color: 0xe5e5e5, roughness: 0.32, metalness: 0.9 });
+  const hullExtMat = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.34, metalness: 0.88, flatShading: true });
+  const trimExtMat = new THREE.MeshStandardMaterial({ color: 0xe5e5e5, roughness: 0.28, metalness: 0.92 });
   const thrusterGlowMat = new THREE.MeshBasicMaterial({
     color: SHIP_THRUSTER_HEX[STATE.shipClass] || 0x00f5d4
   });
@@ -875,6 +883,16 @@ export function createWorldScene(canvas) {
   showcaseThrusterLight.position.set(0, 0, 3.8);
   shipExterior.add(showcaseThrusterLight);
 
+  // Studio-grade 3-point rim lighting rig around the entry showcase hull
+  const showcaseKeyLight = new THREE.PointLight(0x4cc9f0, 44, 42, 1.35);
+  showcaseKeyLight.position.set(7.2, 5.4, 7.2);
+  const showcaseRimLight = new THREE.PointLight(0xfca311, 72, 46, 1.35);
+  showcaseRimLight.position.set(-8.4, 4.4, -7.8);
+  const showcaseFillLight = new THREE.PointLight(0x14213d, 18, 34, 1.4);
+  showcaseFillLight.position.set(-6.0, -4.6, 8.4);
+  shipGroup.add(showcaseKeyLight, showcaseRimLight, showcaseFillLight);
+
+  // Holographic wireframe overlay + 0.45s laser scanline sweep plane
   const holoWireMat = new THREE.MeshBasicMaterial({
     color: 0xfca311,
     wireframe: true,
@@ -883,6 +901,28 @@ export function createWorldScene(canvas) {
     blending: THREE.AdditiveBlending,
     depthWrite: false
   });
+  const holoScanGroup = new THREE.Group();
+  holoScanGroup.visible = false;
+  const holoScanRingGeo = new THREE.TorusGeometry(2.95, 0.055, 8, 44);
+  const holoScanRingMat = new THREE.MeshBasicMaterial({
+    color: 0x00f5d4,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const holoScanDiscGeo = new THREE.CircleGeometry(2.92, 36);
+  const holoScanDiscMat = new THREE.MeshBasicMaterial({
+    color: 0xfca311,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  holoScanGroup.add(new THREE.Mesh(holoScanRingGeo, holoScanRingMat), new THREE.Mesh(holoScanDiscGeo, holoScanDiscMat));
+  shipExterior.add(holoScanGroup);
+
   const plumeMat = new THREE.MeshBasicMaterial({
     color: SHIP_THRUSTER_HEX[STATE.shipClass] || 0x00f5d4,
     transparent: true,
@@ -896,6 +936,7 @@ export function createWorldScene(canvas) {
   let activeHullKey = STATE.shipClass || 'vanguard';
   let materializeTimer = 0;
   let showcaseSpinKick = 0;
+  let showcaseCamDist = SHOWCASE_SHIP_DIST[activeHullKey] || 12.6;
 
   function addHullPart(parent, wireParent, geo, mat, pos = [0, 0, 0], rot = [0, 0, 0], scale = [1, 1, 1]) {
     const mesh = new THREE.Mesh(geo, mat);
@@ -1010,13 +1051,14 @@ export function createWorldScene(canvas) {
     for (const k of Object.keys(hullVariants)) {
       hullVariants[k].root.visible = k === key;
     }
-    materializeTimer = 0.55;
-    showcaseSpinKick += 0.9;
+    materializeTimer = 0.45;
+    showcaseSpinKick += 0.72;
     const tHex = SHIP_THRUSTER_HEX[key] || 0x00f5d4;
     thrusterGlowMat.color.setHex(tHex);
     showcaseThrusterLight.color.setHex(tHex);
     plumeMat.color.setHex(tHex);
     holoWireMat.color.setHex(tHex);
+    holoScanRingMat.color.setHex(tHex);
   }
 
   const floodLight = new THREE.SpotLight(0xdaf4ff, 180, 260, Math.PI * 0.24, 0.55, 1.35);
@@ -1248,9 +1290,9 @@ export function createWorldScene(canvas) {
 
   const launchCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-14, 10, -28),
-    new THREE.Vector3(0, 0, 185).applyMatrix4(megashipGroup.matrixWorld),
-    new THREE.Vector3(0, 0, -10).applyMatrix4(megashipGroup.matrixWorld),
-    new THREE.Vector3(0, 0, -242).applyMatrix4(megashipGroup.matrixWorld)
+    new THREE.Vector3(-14, 10, -40),
+    new THREE.Vector3(-14, 10, -52),
+    new THREE.Vector3(-14, 10, -64)
   ]);
   const launchPointScratch = new THREE.Vector3();
   const launchTangentScratch = new THREE.Vector3();
@@ -1266,8 +1308,11 @@ export function createWorldScene(canvas) {
     shipExterior.rotation.set(0, 0, 0);
     shipExterior.position.set(0, 0, 0);
     camOrbitInitialized = false;
+    showcaseKeyLight.visible = true;
+    showcaseRimLight.visible = true;
+    showcaseFillLight.visible = true;
     dustMat.uniforms.uWarpFactor.value = 0;
-    camera.fov = CONFIG.physics.baseFov;
+    camera.fov = SHOWCASE_FOV;
     camera.updateProjectionMatrix();
     setSilhouetteMode(true);
   }
@@ -1302,30 +1347,42 @@ export function createWorldScene(canvas) {
 
     if (materializeTimer > 0) {
       materializeTimer = Math.max(0, materializeTimer - dt);
-      const t = materializeTimer / 0.55;
-      holoWireMat.opacity = Math.min(0.95, t * 1.45);
-      const pop = 1.0 - t * 0.12;
+      const t = materializeTimer / 0.45;
+      const progress = 1.0 - t;
+      holoWireMat.opacity = Math.min(0.92, Math.sin(t * Math.PI) * 1.15);
+      const pop = 1.0 - t * 0.08;
       shipExterior.scale.setScalar(pop);
+      holoScanGroup.visible = true;
+      holoScanGroup.position.z = -4.2 + progress * 8.4;
+      const pulse = Math.sin(progress * Math.PI);
+      holoScanRingMat.opacity = pulse * 0.95;
+      holoScanDiscMat.opacity = pulse * 0.24;
     } else {
       holoWireMat.opacity = 0;
+      holoScanGroup.visible = false;
+      holoScanRingMat.opacity = 0;
+      holoScanDiscMat.opacity = 0;
       shipExterior.scale.setScalar(1.0);
     }
 
     const activeVariant = hullVariants[activeHullKey] || hullVariants.vanguard;
     if (phase === 'LAUNCH_TRANSITION') {
       if (silhouetteModeActive) setSilhouetteMode(false);
+      showcaseKeyLight.visible = true;
+      showcaseRimLight.visible = true;
+      showcaseFillLight.visible = true;
       cockpitRig.visible = false;
       shipExterior.visible = true;
-      shipExterior.rotation.y *= Math.exp(-9.0 * dt);
-      shipExterior.rotation.z *= Math.exp(-9.0 * dt);
-      shipExterior.position.y *= Math.exp(-9.0 * dt);
+      shipExterior.rotation.y *= Math.exp(-8.5 * dt);
+      shipExterior.rotation.z *= Math.exp(-8.5 * dt);
+      shipExterior.position.y *= Math.exp(-8.5 * dt);
       if (activeVariant) activeVariant.plumes.visible = true;
 
-      STATE.launchProgress = Math.min(1, STATE.launchProgress + Math.min(0.12, rawDt) / 2.35);
+      STATE.launchProgress = Math.min(1, STATE.launchProgress + Math.min(0.12, rawDt) / 1.85);
       const t = STATE.launchProgress;
       const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 
-      // Move shipGroup along the TITAN-IX rib-cage dive spline
+      // Accelerate ship smoothly forward from orbital drydock toward sector center
       launchCurve.getPoint(ease, launchPointScratch);
       launchCurve.getTangent(ease, launchTangentScratch);
       shipGroup.position.copy(launchPointScratch);
@@ -1333,46 +1390,62 @@ export function createWorldScene(canvas) {
       shipGroup.quaternion.setFromRotationMatrix(SCRATCH.menuLookMat);
       shipGroup.updateMatrixWorld();
 
-      // Ignite exhaust plumes & overdrive thruster trails
-      plumeMat.opacity = Math.min(0.95, Math.sin(t * Math.PI) * 1.2 + 0.35);
+      // Ignite full thruster plumes & exhaust trails
+      plumeMat.opacity = Math.min(0.96, 0.38 + Math.sin(t * Math.PI) * 0.85);
       for (let i = 0; i < launchPlumes.length; i++) {
-        launchPlumes[i].scale.z = 1.0 + Math.sin(elapsed * 45 + i) * 0.28 + t * 0.85;
+        launchPlumes[i].scale.z = 1.05 + Math.sin(elapsed * 48 + i) * 0.28 + t * 0.95;
       }
-      if (t < 0.32) {
-        SCRATCH.emitterWorld.copy(shipGroup.position).addScaledVector(launchTangentScratch, -3.1);
+      if (t < 0.62) {
+        SCRATCH.emitterWorld.copy(shipGroup.position).addScaledVector(launchTangentScratch, -3.2);
         spawnThrusterTrail(SCRATCH.emitterWorld, SCRATCH.toCenter.copy(launchTangentScratch).negate(), true);
       }
 
-      // Sweep camera smoothly from Beat 2 showcase into cockpit, then ride through TITAN-IX
-      const camBlend = Math.min(1, t / 0.30);
+      // Sweep camera smoothly via Bezier arc: 3/4 hero profile -> behind thruster plumes -> cockpit (0,0,0)
+      const camBlend = Math.min(1, t / 0.90);
       const camEase = camBlend < 0.5 ? 2 * camBlend * camBlend : 1 - Math.pow(-2 * camBlend + 2, 2) / 2;
-      camera.position.lerpVectors(SCRATCH.launchStartPos, SCRATCH.zeroVec, camEase);
-      camera.quaternion.slerpQuaternions(SCRATCH.launchStartQuat, SCRATCH.idQuat, camEase);
+      const oneMinus = 1 - camEase;
+      SCRATCH.toCenter.set(0, 1.55, 11.4); // mid-arc anchor behind ignited thruster wash
+      camera.position
+        .copy(SCRATCH.launchStartPos)
+        .multiplyScalar(oneMinus * oneMinus)
+        .addScaledVector(SCRATCH.toCenter, 2 * oneMinus * camEase);
 
-      // Overdrive FOV kick + accelerated dust stream
-      const warpIntensity = Math.sin(Math.pow(t, 0.78) * Math.PI);
-      dustWarpOffset += dt * (warpIntensity * 120.0);
+      SCRATCH.hitPoint.set(0, 0.15, -24);
+      SCRATCH.menuLookMat.lookAt(camera.position, SCRATCH.hitPoint, SCRATCH.axisY);
+      SCRATCH.menuCamQuat.setFromRotationMatrix(SCRATCH.menuLookMat);
+      if (camEase < 0.48) {
+        camera.quaternion.slerpQuaternions(SCRATCH.launchStartQuat, SCRATCH.menuCamQuat, camEase / 0.48);
+      } else {
+        camera.quaternion.slerpQuaternions(SCRATCH.menuCamQuat, SCRATCH.idQuat, (camEase - 0.48) / 0.52);
+      }
+
+      // Widen FOV from 50 deg showcase portrait lens -> 65 deg flight lens + accelerated dust stream
+      const warpIntensity = Math.sin(Math.pow(t, 0.8) * Math.PI);
+      dustWarpOffset += dt * (warpIntensity * 95.0);
       dustMat.uniforms.uWarpDir.value.copy(launchTangentScratch).negate();
       dustMat.uniforms.uWarpOffset.value = dustWarpOffset;
       dustMat.uniforms.uWarpFactor.value = warpIntensity;
 
-      const targetFov = CONFIG.physics.baseFov + warpIntensity * 23.0;
+      const targetFov = SHOWCASE_FOV + camEase * (FLIGHT_FOV - SHOWCASE_FOV) + warpIntensity * 3.5;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = targetFov;
         camera.updateProjectionMatrix();
       }
 
-      if (t >= 0.28) {
+      if (t >= 0.62) {
         shipExterior.visible = false;
         if (activeVariant) activeVariant.plumes.visible = false;
         cockpitRig.visible = true;
       }
-      if (t >= 0.86) {
+      if (t >= 0.88) {
         callbacks.onShowHud?.();
       }
       if (STATE.launchProgress >= 1) {
         STATE.launching = false;
         STATE.playing = true;
+        showcaseKeyLight.visible = false;
+        showcaseRimLight.visible = false;
+        showcaseFillLight.visible = false;
         shipExterior.visible = false;
         if (activeVariant) activeVariant.plumes.visible = false;
         cockpitRig.visible = true;
@@ -1382,7 +1455,7 @@ export function createWorldScene(canvas) {
         STATE.velocity.copy(launchTangentScratch).multiplyScalar(18);
         camera.position.set(0, 0, 0);
         camera.quaternion.identity();
-        camera.fov = CONFIG.physics.baseFov;
+        camera.fov = FLIGHT_FOV;
         camera.updateProjectionMatrix();
         callbacks.onLaunchComplete?.(SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard);
       }
@@ -1391,35 +1464,46 @@ export function createWorldScene(canvas) {
 
     // Beat 1 / Beat 2 Drydock Stage Camera
     if (!silhouetteModeActive) setSilhouetteMode(true);
+    showcaseKeyLight.visible = true;
+    showcaseRimLight.visible = true;
+    showcaseFillLight.visible = true;
     dustMat.uniforms.uWarpFactor.value = 0;
     cockpitRig.visible = false;
     shipExterior.visible = true;
-    shipExterior.position.y = Math.sin(elapsed * 1.35) * 0.24;
-    shipExterior.rotation.y = elapsed * 0.36 + showcaseSpinKick;
-    shipExterior.rotation.z = Math.sin(elapsed * 0.85) * 0.04;
-    if (activeVariant) activeVariant.plumes.visible = false;
-    plumeMat.opacity = 0;
+    shipExterior.position.y = Math.sin(elapsed * 1.45) * 0.22;
+    shipExterior.rotation.y = elapsed * 0.34 + showcaseSpinKick;
+    shipExterior.rotation.z = Math.sin(elapsed * 0.9) * 0.038;
 
-    // Frame open right 3D stage on desktop; center cleanly on narrow/mobile screens
+    // Volumetric thruster idle flicker + subtle thruster point-light hum
+    if (activeVariant) activeVariant.plumes.visible = true;
+    const idleFlicker = 0.14 + 0.05 * Math.sin(elapsed * 19.0) + 0.03 * Math.cos(elapsed * 31.0);
+    plumeMat.opacity = idleFlicker;
+    showcaseThrusterLight.intensity = 3.2 + idleFlicker * 6.0;
+    for (let i = 0; i < launchPlumes.length; i++) {
+      launchPlumes[i].scale.z = 0.36 + 0.07 * Math.sin(elapsed * 24.0 + i * 1.7);
+    }
+
+    // Per-hull camera focal distance + cursor parallax + left-rail right-stage framing
     const isDesktopLayout = window.innerWidth > 860;
+    const desiredDist = SHOWCASE_SHIP_DIST[activeHullKey] || 12.6;
+    showcaseCamDist += (desiredDist - showcaseCamDist) * Math.min(1, dt * 5.0);
     const f = SCRATCH.toCenter.copy(shipGroup.position);
-    const orbitAng = -0.58 + Math.sin(elapsed * 0.22) * 0.12 + pointerX * 0.14;
-    const rad = 13.6;
+    const orbitAng = -0.58 + Math.sin(elapsed * 0.22) * 0.10 + pointerX * 0.16;
     SCRATCH.menuCamWorld.set(
-      f.x + Math.sin(orbitAng) * rad,
-      f.y + 1.55 + Math.sin(elapsed * 0.35) * 0.45 - pointerY * 1.15,
-      f.z + Math.cos(orbitAng) * rad
+      f.x + Math.sin(orbitAng) * showcaseCamDist,
+      f.y + 1.55 + Math.sin(elapsed * 0.35) * 0.38 - pointerY * 1.25,
+      f.z + Math.cos(orbitAng) * showcaseCamDist
     );
 
     if (isDesktopLayout) {
-      // Shift look target left of the showcase ship so hero rig & sector frame in open right viewport
+      // Shift look target left of showcase ship so hero rig sits centered in open right 68% viewport
       SCRATCH.hitPoint.set(
-        f.x - 11.2 + pointerX * 2.2,
-        f.y + 0.95 - pointerY * 1.1,
-        f.z - 122.0
+        f.x - 3.6 + pointerX * 1.4,
+        f.y + 0.35 - pointerY * 0.85,
+        f.z - 2.4
       );
     } else {
-      SCRATCH.hitPoint.set(f.x + pointerX * 1.5, f.y + 0.3 - pointerY * 0.9, f.z - 2.0);
+      SCRATCH.hitPoint.set(f.x + pointerX * 1.4, f.y + 0.25 - pointerY * 0.85, f.z - 2.0);
     }
 
     SCRATCH.menuLookMat.lookAt(SCRATCH.menuCamWorld, SCRATCH.hitPoint, SCRATCH.axisY);
@@ -1430,10 +1514,10 @@ export function createWorldScene(canvas) {
     SCRATCH.localShip.copy(SCRATCH.menuCamWorld).applyMatrix4(SCRATCH.invShipMat);
     SCRATCH.rotQuat.copy(SCRATCH.invQuat).multiply(SCRATCH.menuCamQuat);
 
-    // Subtle Beat 1 optical rack-focus FOV settle
-    const targetBeatFov = phase === 'BOOT_BLACKOUT' ? 60 : CONFIG.physics.baseFov;
+    // 50 deg portrait lens for Beat 2 showcase (56 deg gentle rack-focus start in Beat 1)
+    const targetBeatFov = phase === 'BOOT_BLACKOUT' ? 56 : SHOWCASE_FOV;
     if (Math.abs(camera.fov - targetBeatFov) > 0.05) {
-      camera.fov += (targetBeatFov - camera.fov) * Math.min(1, dt * 2.8);
+      camera.fov += (targetBeatFov - camera.fov) * Math.min(1, dt * 3.2);
       camera.updateProjectionMatrix();
     }
 

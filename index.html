@@ -339,6 +339,11 @@
       height: 0;
       pointer-events: none;
       z-index: 8;
+      opacity: 0;
+      transition: opacity 0.3s ease;
+    }
+    #hud:not(.hud-hidden):not(.hud-dockside) ~ #reticle-wrap {
+      opacity: 1;
     }
     #crosshair { position: absolute; width: 42px; height: 42px; transform: translate(-50%, -50%); opacity: 0.88; }
     #prograde-marker { position: absolute; width: 20px; height: 20px; transform: translate(-50%, -50%); opacity: 0; transition: opacity 0.15s; }
@@ -443,7 +448,8 @@
       align-items: center;
       justify-content: center;
       padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
-      transition: opacity 0.75s ease;
+      clip-path: inset(0 0 0 0);
+      transition: clip-path 0.56s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.48s ease;
       cursor: pointer;
     }
     #overlay-blackout::before {
@@ -453,12 +459,13 @@
       pointer-events: none;
       background: radial-gradient(circle at center, rgba(255, 42, 84, 0.14) 0%, rgba(0, 0, 0, 0.88) 78%);
       opacity: 0.92;
-      transition: opacity 0.9s ease;
+      transition: opacity 0.65s ease;
     }
     #overlay-blackout.ramp-focus::before {
       opacity: 0.25;
     }
     #overlay-blackout.iris-open {
+      clip-path: inset(0 50% 0 50%);
       opacity: 0;
       pointer-events: none;
     }
@@ -571,19 +578,19 @@
     }
 
     #overlay-menu {
-      background: linear-gradient(90deg, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 0.16) 44%, transparent 72%);
+      background: linear-gradient(90deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.08) 38%, transparent 65%);
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
       display: grid;
-      grid-template-columns: clamp(360px, 36vw, 470px) 1fr;
+      grid-template-columns: clamp(340px, 31vw, 420px) 1fr;
       align-items: stretch;
       justify-items: stretch;
       pointer-events: none;
       padding:
-        max(14px, env(safe-area-inset-top))
-        max(18px, env(safe-area-inset-right))
-        max(14px, env(safe-area-inset-bottom))
-        max(16px, env(safe-area-inset-left));
+        max(12px, env(safe-area-inset-top))
+        max(16px, env(safe-area-inset-right))
+        max(12px, env(safe-area-inset-bottom))
+        max(14px, env(safe-area-inset-left));
     }
 
     .dock-rail-frame {
@@ -591,15 +598,30 @@
       pointer-events: auto;
       display: flex;
       flex-direction: column;
-      max-height: calc(100vh - max(28px, env(safe-area-inset-top) + env(safe-area-inset-bottom)));
-      padding: 1.5px;
-      background: linear-gradient(155deg, rgba(0, 245, 212, 0.58) 0%, rgba(252, 163, 17, 0.52) 48%, rgba(20, 33, 61, 0.95) 100%);
-      clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 18px 100%, 0 calc(100% - 18px));
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85);
+      max-height: calc(100vh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom)));
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid #14213D;
+      border-left: 2px solid #FCA311;
+      border-radius: 3px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.86), inset 0 0 28px rgba(20, 33, 61, 0.35);
       transform: translateX(-28px);
       opacity: 0;
-      transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.42s ease;
+      transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.42s ease;
     }
+    .dock-tick {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      pointer-events: none;
+      z-index: 8;
+    }
+    .dock-tick.tl { top: -1px; left: -2px; border-top: 2px solid #FCA311; border-left: 2px solid #FCA311; }
+    .dock-tick.tr { top: -1px; right: -1px; border-top: 2px solid #FCA311; border-right: 2px solid #FCA311; }
+    .dock-tick.bl { bottom: -1px; left: -2px; border-bottom: 2px solid #FCA311; border-left: 2px solid #FCA311; }
+    .dock-tick.br { bottom: -1px; right: -1px; border-bottom: 2px solid #FCA311; border-right: 2px solid #FCA311; }
+
     #overlay-menu.dock-deployed .dock-rail-frame {
       transform: translateX(0);
       opacity: 1;
@@ -615,11 +637,7 @@
       overflow-y: auto;
       overflow-x: hidden;
       height: 100%;
-      background: linear-gradient(165deg, rgba(20, 33, 61, 0.78) 0%, rgba(0, 0, 0, 0.92) 72%);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      clip-path: polygon(0 0, calc(100% - 17px) 0, 100% 17px, 100% 100%, 17px 100%, 0 calc(100% - 17px));
-      padding: 12px 15px 13px;
+      padding: 11px 13px 12px;
       text-align: left;
       scrollbar-width: thin;
       scrollbar-color: rgba(252, 163, 17, 0.45) rgba(0, 0, 0, 0.4);
@@ -630,7 +648,7 @@
       top: 0;
       left: 0;
       width: 100%;
-      height: 3px;
+      height: 2px;
       pointer-events: none;
       z-index: 6;
       background: linear-gradient(90deg, transparent 0%, #00F5D4 38%, #FCA311 66%, transparent 100%);
@@ -639,7 +657,7 @@
       transform: translateX(-100%) scaleX(0.7);
     }
     #overlay-menu.dock-sweeping .dock-laser-sweep {
-      animation: dockLaserSweep 0.68s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      animation: dockLaserSweep 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
     @keyframes dockLaserSweep {
       0% { opacity: 0; transform: translateX(-100%) scaleX(0.6); }
@@ -651,8 +669,8 @@
     .dock-stagger {
       opacity: 0;
       transform: translateX(-12px);
-      transition: opacity 0.36s ease, transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
-      transition-delay: calc(var(--stagger, 0) * 65ms + 140ms);
+      transition: opacity 0.34s ease, transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+      transition-delay: calc(var(--stagger, 0) * 55ms + 110ms);
     }
     #overlay-menu.dock-deployed .dock-stagger {
       opacity: 1;
@@ -660,44 +678,94 @@
     }
 
     .dock-rail-inner .brand-title {
-      font-size: 19px;
-      letter-spacing: 0.12em;
+      font-size: 24px;
+      font-weight: 900;
+      letter-spacing: 0.24em;
+      color: #FFFFFF;
+      text-shadow: 0 0 18px rgba(252, 163, 17, 0.42), 0 0 2px rgba(252, 163, 17, 0.85);
       margin: 0 0 3px;
     }
     .dock-rail-inner .brand-sub {
       font-size: 8.5px;
-      letter-spacing: 0.18em;
+      font-weight: 800;
+      letter-spacing: 0.19em;
+      color: #FCA311;
+      margin-bottom: 6px;
     }
-    .dock-rail-inner .brand-desc {
-      font-size: 10px;
-      line-height: 1.35;
-      margin: 0 0 8px;
-      max-width: none;
+    .orion-entry-badge {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 8px;
+      margin-bottom: 8px;
+      background: rgba(20, 33, 61, 0.45);
+      border: 1px solid #14213D;
+      border-left: 2px solid #FCA311;
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      color: #E5E5E5;
+      border-radius: 2px;
+    }
+    .orion-entry-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #FF2A54;
+      box-shadow: 0 0 8px #FF2A54;
+      flex-shrink: 0;
+      animation: orionPulseDot 1.6s ease-in-out infinite;
+    }
+    @keyframes orionPulseDot {
+      0%, 100% { opacity: 0.5; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1.15); }
     }
     .dock-rail-inner .pilot-panel {
-      padding: 8px 10px;
-      margin-bottom: 8px;
+      padding: 7px 9px;
+      margin-bottom: 7px;
+      background: rgba(0, 0, 0, 0.52);
+      border: 1px solid #14213D;
     }
     .dock-rail-inner .pilot-meta-row {
-      margin-top: 6px;
-      padding-top: 5px;
+      margin-top: 5px;
+      padding-top: 4px;
     }
     .dock-rail-inner .ship-selector-grid {
       display: grid;
       grid-template-columns: 1fr;
       gap: 5px;
-      margin-bottom: 8px;
+      margin-bottom: 7px;
       text-align: left;
     }
     .dock-rail-inner .ship-card {
-      padding: 6px 9px;
+      padding: 5px 8px;
+      border-color: #14213D;
+      background: rgba(0, 0, 0, 0.52);
+    }
+    .dock-rail-inner .ship-card-head {
+      font-size: 11px;
+      margin-bottom: 1px;
     }
     .dock-rail-inner .ship-card-perk {
-      margin-bottom: 4px;
+      font-size: 9px;
+      margin-bottom: 3px;
     }
     .dock-rail-inner .ship-stat {
-      margin: 2px 0;
+      grid-template-columns: 44px 1fr 44px 40px;
+      gap: 5px;
+      margin: 1.5px 0;
+      font-size: 8.5px;
     }
+    .ship-stat-delta {
+      font-size: 8.5px;
+      font-weight: 800;
+      text-align: right;
+      min-width: 36px;
+      letter-spacing: 0.04em;
+    }
+    .ship-stat-delta.pos { color: #00F5D4; }
+    .ship-stat-delta.neg { color: #FF2A54; }
+    .ship-stat-delta.eq { color: rgba(229, 229, 229, 0.35); }
 
     .dock-viewport-stage {
       pointer-events: none;
@@ -705,15 +773,49 @@
       flex-direction: column;
       justify-content: flex-start;
       align-items: flex-end;
-      padding: 6px 8px;
+      padding: 4px 6px;
+    }
+    .dock-stage-topright {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .audio-pill {
+      pointer-events: auto;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid #14213D;
+      border-left: 2px solid #FCA311;
+      border-radius: 999px;
+      padding: 5px 12px;
+      color: #E5E5E5;
+      font-family: inherit;
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      transition: border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .audio-pill:hover, .audio-pill.active {
+      border-color: #FCA311;
+      color: #FFFFFF;
+      box-shadow: 0 0 14px rgba(252, 163, 17, 0.28);
     }
     .dock-stage-badge {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      background: rgba(0, 0, 0, 0.62);
-      border: 1px solid rgba(0, 245, 212, 0.35);
-      border-right: 3px solid var(--cyan);
+      background: rgba(0, 0, 0, 0.68);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid #14213D;
+      border-right: 2px solid #00F5D4;
       padding: 5px 10px;
       border-radius: 3px;
       font-size: 9px;
@@ -722,13 +824,14 @@
       color: var(--platinum);
       opacity: 0;
       transform: translateY(-8px);
-      transition: opacity 0.45s ease 0.35s, transform 0.45s ease 0.35s;
+      transition: opacity 0.45s ease 0.28s, transform 0.45s ease 0.28s;
     }
     #overlay-menu.dock-deployed .dock-stage-badge {
       opacity: 1;
       transform: translateY(0);
     }
-    #overlay-menu.dock-exit .dock-stage-badge {
+    #overlay-menu.dock-exit .dock-stage-badge,
+    #overlay-menu.dock-exit .audio-pill {
       opacity: 0;
       transform: translateY(-10px);
     }
@@ -959,19 +1062,42 @@
 
     .menu-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 10px; }
     .btn-primary {
+      position: relative;
+      overflow: hidden;
       pointer-events: auto;
       cursor: pointer;
       background: var(--amber);
-      border: 1px solid var(--amber);
+      border: 1px solid #FCA311;
       color: #000000;
       font-family: inherit;
-      font-size: 13px;
-      font-weight: 800;
-      letter-spacing: 0.14em;
+      font-size: 12.5px;
+      font-weight: 900;
+      letter-spacing: 0.18em;
       text-transform: uppercase;
-      padding: 11px 24px;
-      border-radius: 4px;
-      box-shadow: 0 0 22px rgba(252, 163, 17, 0.35);
+      padding: 10px 22px;
+      border-radius: 3px;
+      box-shadow: 0 0 22px rgba(252, 163, 17, 0.38);
+      transition: transform 0.16s ease, box-shadow 0.2s ease, background 0.2s ease;
+    }
+    .btn-primary:hover:not(:disabled) {
+      box-shadow: 0 0 30px rgba(252, 163, 17, 0.65);
+      transform: translateY(-1px);
+    }
+    .btn-primary.cta-sweep::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: -65%;
+      width: 45%;
+      height: 100%;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.62), transparent);
+      transform: skewX(-24deg) translateX(-100%);
+      animation: ctaAmberSweep 2.6s ease-in-out infinite;
+      pointer-events: none;
+    }
+    @keyframes ctaAmberSweep {
+      0% { transform: skewX(-24deg) translateX(-120%); }
+      45%, 100% { transform: skewX(-24deg) translateX(460%); }
     }
     .btn-secondary {
       pointer-events: auto;
@@ -1017,13 +1143,22 @@
     @media (max-width: 860px) {
       #overlay-menu {
         grid-template-columns: 1fr;
+        grid-template-rows: auto 1fr;
         align-items: end;
-        background: linear-gradient(to top, rgba(0, 0, 0, 0.65) 0%, transparent 60%);
+        background: linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, transparent 58%);
       }
       .dock-rail-frame {
-        max-height: 66vh;
+        order: 2;
+        max-height: 62vh;
+        border-left: 1px solid #14213D;
+        border-top: 2px solid #FCA311;
       }
       .dock-viewport-stage {
+        order: 1;
+        align-self: start;
+        padding: 2px 0;
+      }
+      .dock-stage-badge {
         display: none;
       }
       #hud.hud-dockside #radar-hud-card {
@@ -1280,26 +1415,31 @@
     </div>
   </div>
 
-  <!-- UI_AUTH: Asymmetric 3D Drydock Left-Rail Chamfered Glass Dock + Open Right 3D Stage -->
+  <!-- UI_AUTH: Asymmetric Left Tactical Command Rail + Unobstructed Right 3D Hero Stage -->
   <div id="overlay-menu" class="overlay-screen hidden">
     <div class="dock-rail-frame" id="dock-rail">
+      <span class="dock-tick tl"></span>
+      <span class="dock-tick tr"></span>
+      <span class="dock-tick bl"></span>
+      <span class="dock-tick br"></span>
       <div class="dock-rail-inner">
         <div class="dock-laser-sweep" id="dock-laser-sweep"></div>
         <div class="dock-stagger" style="--stagger:0;">
-          <div class="brand-sub">6-DOF DEEP-SPACE EXPLORATION &amp; ORBITAL FABRICATION</div>
-          <h1 class="brand-title">ASTROLITH // <span>STAR-FORGE</span></h1>
-          <p class="brand-desc">
-            Pilot your submersible mining rig through volumetric nebula currents, harvest glowing <strong>Titanium</strong>, <strong>Helium-3</strong>, and <strong>Aether Crystals</strong>, explore the hollow derelict megaship, and construct the <strong>Star-Forge Orbital Ring</strong>.
-          </p>
+          <h1 class="brand-title">ASTROLITH</h1>
+          <div class="brand-sub">THE CHRONICLES OF THE UNKNOWN SECTOR</div>
+          <div class="orion-entry-badge">
+            <span class="orion-entry-dot"></span>
+            <span>ORION AI // HULL INTEGRITY: 23% // SECTOR 00-ORBITAL</span>
+          </div>
         </div>
 
         <div class="pilot-panel dock-stagger" style="--stagger:1;">
           <div class="pilot-row">
             <div class="pilot-input-wrap">
-              <label for="input-callsign">PILOT CALLSIGN</label>
-              <input id="input-callsign" type="text" maxlength="18" placeholder="CMDR-ASTRA" autocomplete="off" spellcheck="false" />
+              <label for="input-callsign">CALLSIGN</label>
+              <input id="input-callsign" type="text" maxlength="18" placeholder="CMDR_VANGUARD" autocomplete="off" spellcheck="false" />
             </div>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
               <button id="btn-new-pilot" class="btn-profile primary-prof">NEW</button>
               <button id="btn-continue" class="btn-profile">CONTINUE</button>
               <button id="btn-reset-save" class="btn-profile">RESET SAVE</button>
@@ -1314,39 +1454,39 @@
         <div class="ship-selector-grid dock-stagger" id="ship-selector" style="--stagger:2;">
           <div class="ship-card selected" data-ship="vanguard">
             <div class="ship-card-head"><span>VANGUARD SCOUT</span><span class="ship-card-tag" style="color:var(--cyan);">RECON</span></div>
-            <div class="ship-card-perk">+55m Sonar Range • Balanced Rig</div>
-            <div class="ship-stat"><span>SPEED</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:86%; background:var(--cyan);"></div></div><span class="ship-stat-val">45 u/s</span></div>
-            <div class="ship-stat"><span>CARGO</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:34%; background:#E5E5E5"></div></div><span class="ship-stat-val">120</span></div>
-            <div class="ship-stat"><span>ARMOR</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:45%; background:#FFFFFF"></div></div><span class="ship-stat-val">100 HP</span></div>
+            <div class="ship-card-perk">+55m Sonar Range • Balanced Telemetry</div>
+            <div class="ship-stat"><span>THRUST</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:86%; background:var(--cyan);"></div></div><span class="ship-stat-val">45 u/s</span><span class="ship-stat-delta" data-stat="thrust"></span></div>
+            <div class="ship-stat"><span>CARGO</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:34%; background:#E5E5E5"></div></div><span class="ship-stat-val">120</span><span class="ship-stat-delta" data-stat="cargo"></span></div>
+            <div class="ship-stat"><span>HULL</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:45%; background:#FFFFFF"></div></div><span class="ship-stat-val">100 HP</span><span class="ship-stat-delta" data-stat="hull"></span></div>
+            <div class="ship-stat"><span>MINING</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:74%; background:#FCA311"></div></div><span class="ship-stat-val">1.00x</span><span class="ship-stat-delta" data-stat="mining"></span></div>
           </div>
 
           <div class="ship-card" data-ship="titan">
             <div class="ship-card-head"><span>TITAN HAULER</span><span class="ship-card-tag">INDUSTRIAL</span></div>
-            <div class="ship-card-perk">+35% Mining Yield • Heavy Hull</div>
-            <div class="ship-stat"><span>SPEED</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:54%"></div></div><span class="ship-stat-val">28 u/s</span></div>
-            <div class="ship-stat"><span>CARGO</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:100%; background:#E5E5E5"></div></div><span class="ship-stat-val">350</span></div>
-            <div class="ship-stat"><span>ARMOR</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:100%; background:#FFFFFF"></div></div><span class="ship-stat-val">220 HP</span></div>
+            <div class="ship-card-perk">+35% Mining Yield • Heavy Armor</div>
+            <div class="ship-stat"><span>THRUST</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:54%"></div></div><span class="ship-stat-val">28 u/s</span><span class="ship-stat-delta" data-stat="thrust"></span></div>
+            <div class="ship-stat"><span>CARGO</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:100%; background:#E5E5E5"></div></div><span class="ship-stat-val">350</span><span class="ship-stat-delta" data-stat="cargo"></span></div>
+            <div class="ship-stat"><span>HULL</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:100%; background:#FFFFFF"></div></div><span class="ship-stat-val">220 HP</span><span class="ship-stat-delta" data-stat="hull"></span></div>
+            <div class="ship-stat"><span>MINING</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:100%; background:#FCA311"></div></div><span class="ship-stat-val">1.35x</span><span class="ship-stat-delta" data-stat="mining"></span></div>
           </div>
 
           <div class="ship-card" data-ship="specter">
             <div class="ship-card-head"><span>SPECTER INTERCEPTOR</span><span class="ship-card-tag" style="color:var(--crimson);">STRIKER</span></div>
             <div class="ship-card-perk">High-Velocity Overdrive • Agile Roll</div>
-            <div class="ship-stat"><span>SPEED</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:100%; background:var(--crimson);"></div></div><span class="ship-stat-val">52 u/s</span></div>
-            <div class="ship-stat"><span>CARGO</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:23%; background:#E5E5E5"></div></div><span class="ship-stat-val">80</span></div>
-            <div class="ship-stat"><span>ARMOR</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:59%; background:#FFFFFF"></div></div><span class="ship-stat-val">130 HP</span></div>
+            <div class="ship-stat"><span>THRUST</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:100%; background:var(--crimson);"></div></div><span class="ship-stat-val">52 u/s</span><span class="ship-stat-delta" data-stat="thrust"></span></div>
+            <div class="ship-stat"><span>CARGO</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:23%; background:#E5E5E5"></div></div><span class="ship-stat-val">80</span><span class="ship-stat-delta" data-stat="cargo"></span></div>
+            <div class="ship-stat"><span>HULL</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:59%; background:#FFFFFF"></div></div><span class="ship-stat-val">130 HP</span><span class="ship-stat-delta" data-stat="hull"></span></div>
+            <div class="ship-stat"><span>MINING</span><div class="ship-stat-bar"><div class="ship-stat-fill" style="width:81%; background:#FCA311"></div></div><span class="ship-stat-val">1.10x</span><span class="ship-stat-delta" data-stat="mining"></span></div>
           </div>
         </div>
 
-        <div class="dock-stagger" style="--stagger:3; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; font-size:10px; color:var(--dim);">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span>QUALITY:</span>
-            <div class="seg-group" id="quality-selector">
-              <button class="seg-btn" data-q="low">LOW</button>
-              <button class="seg-btn" data-q="medium">MEDIUM</button>
-              <button class="seg-btn active" data-q="high">HIGH</button>
-            </div>
+        <div class="dock-stagger" style="--stagger:3; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:7px; font-size:9.5px; color:var(--dim);">
+          <span>RENDER QUALITY</span>
+          <div class="seg-group" id="quality-selector">
+            <button class="seg-btn" data-q="low">LOW</button>
+            <button class="seg-btn" data-q="medium">MEDIUM</button>
+            <button class="seg-btn active" data-q="high">HIGH</button>
           </div>
-          <button class="seg-btn" id="btn-menu-audio" style="border:1px solid rgba(252,163,17,0.45); border-radius:3px;">SFX: ON</button>
         </div>
 
         <div class="launch-capacitor-wrap hidden" id="launch-capacitor-wrap">
@@ -1359,16 +1499,19 @@
           </div>
         </div>
 
-        <div class="menu-actions dock-stagger" style="--stagger:4; margin-top:6px;">
-          <button id="btn-launch" class="btn-primary" style="width:100%;">INITIALIZE LAUNCH</button>
+        <div class="menu-actions dock-stagger" style="--stagger:4; margin-top:4px;">
+          <button id="btn-launch" class="btn-primary cta-sweep" style="width:100%;">LAUNCH EXPEDITION</button>
         </div>
       </div>
     </div>
 
     <div class="dock-viewport-stage">
-      <div class="dock-stage-badge">
-        <span style="color:var(--cyan);">&#9670;</span>
-        <span id="dock-stage-rig-lbl">DRYDOCK BAY 07 // VANGUARD SCOUT</span>
+      <div class="dock-stage-topright">
+        <div class="dock-stage-badge">
+          <span style="color:var(--cyan);">&#9670;</span>
+          <span id="dock-stage-rig-lbl">DRYDOCK BAY 07 // VANGUARD SCOUT</span>
+        </div>
+        <button class="audio-pill active" id="btn-menu-audio">AMBIENT AUDIO: ON</button>
       </div>
     </div>
   </div>
