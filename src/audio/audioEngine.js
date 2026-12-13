@@ -300,6 +300,96 @@ export class ProceduralAudioEngine {
     osc.stop(now + 0.25);
   }
 
+  // Phase 1: Low static crackle & Unknown Voice transmission cut-off
+  playStaticPulse(duration = 0.48) {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+    const len = Math.max(1024, Math.floor(sr * duration));
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const burst = Math.random() > 0.85 ? 1.0 : 0.28;
+      data[i] = (Math.random() * 2 - 1) * burst;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, now);
+    bp.Q.value = 1.8;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.sfxBus);
+    src.start(now);
+    src.stop(now + duration + 0.02);
+  }
+
+  // Phase 1: ORION degraded diagnostic warning & identity confirmation chime
+  playRebootWarning(stabilized = false) {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = stabilized ? [330, 440, 659.25] : [480, 320];
+    notes.forEach((freq, idx) => {
+      const t = now + idx * (stabilized ? 0.08 : 0.14);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = stabilized ? 'sine' : 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(stabilized ? 0.13 : 0.07, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.22);
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    });
+  }
+
+  // Phase 3: 1.4s Thruster Turbine Spool-Up Harmonic on Initialize Launch
+  playLaunchSpoolUp(duration = 1.4) {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    const turbine = this.ctx.createOscillator();
+    const tFilt = this.ctx.createBiquadFilter();
+    const tGain = this.ctx.createGain();
+    turbine.type = 'sawtooth';
+    turbine.frequency.setValueAtTime(42, now);
+    turbine.frequency.exponentialRampToValueAtTime(148, now + duration);
+    tFilt.type = 'lowpass';
+    tFilt.frequency.setValueAtTime(140, now);
+    tFilt.frequency.exponentialRampToValueAtTime(1250, now + duration * 0.85);
+    tGain.gain.setValueAtTime(0.001, now);
+    tGain.gain.linearRampToValueAtTime(0.24, now + 0.25);
+    tGain.gain.exponentialRampToValueAtTime(0.02, now + duration);
+    turbine.connect(tFilt);
+    tFilt.connect(tGain);
+    tGain.connect(this.thrusterBus);
+    turbine.start(now);
+    turbine.stop(now + duration + 0.04);
+
+    const harm = this.ctx.createOscillator();
+    const hGain = this.ctx.createGain();
+    harm.type = 'triangle';
+    harm.frequency.setValueAtTime(196, now + 0.1);
+    harm.frequency.exponentialRampToValueAtTime(392, now + duration);
+    hGain.gain.setValueAtTime(0.001, now + 0.1);
+    hGain.gain.linearRampToValueAtTime(0.11, now + duration * 0.55);
+    hGain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+    harm.connect(hGain);
+    hGain.connect(this.sfxBus);
+    harm.start(now + 0.1);
+    harm.stop(now + duration + 0.04);
+  }
+
   dispose() {
     if (!this.ctx) return;
     try {

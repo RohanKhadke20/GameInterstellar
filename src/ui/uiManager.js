@@ -40,6 +40,14 @@ export function createUIManager({ world, audio, flight }) {
 
   const dom = {
     hud: document.getElementById('hud'),
+    overlayBlackout: document.getElementById('overlay-blackout'),
+    blackoutPhaseTag: document.getElementById('blackout-phase-tag'),
+    blackoutIntegrityVal: document.getElementById('blackout-integrity-val'),
+    blackoutIntegrityFill: document.getElementById('blackout-integrity-fill'),
+    blackoutLine0: document.getElementById('blackout-line-0'),
+    blackoutLine1: document.getElementById('blackout-line-1'),
+    blackoutLine2: document.getElementById('blackout-line-2'),
+    btnSkipIntro: document.getElementById('btn-skip-intro'),
     overlayMenu: document.getElementById('overlay-menu'),
     overlayDrydock: document.getElementById('overlay-drydock'),
     overlayPause: document.getElementById('overlay-pause'),
@@ -62,6 +70,98 @@ export function createUIManager({ world, audio, flight }) {
 
   const radarCtx = dom.radarCanvas.getContext('2d');
   let toastTimer = 0;
+  let cinematicPhase = 'BOOT_BLACKOUT';
+  const introTimers = [];
+
+  function setCinematicPhase(nextPhase) {
+    cinematicPhase = nextPhase;
+  }
+
+  function getCinematicPhase() {
+    return cinematicPhase;
+  }
+
+  function clearIntroTimers() {
+    while (introTimers.length > 0) {
+      clearTimeout(introTimers.pop());
+    }
+  }
+
+  function enterDocksideOrbit(withIrisFade = true) {
+    clearIntroTimers();
+    cinematicPhase = 'DOCKSIDE_ORBIT';
+    dom.overlayMenu.classList.remove('hidden');
+    if (withIrisFade) {
+      dom.overlayBlackout.classList.add('iris-open');
+      introTimers.push(setTimeout(() => {
+        dom.overlayBlackout.classList.add('hidden');
+      }, 920));
+    } else {
+      dom.overlayBlackout.classList.add('hidden');
+    }
+  }
+
+  function skipIntro() {
+    if (cinematicPhase !== 'BOOT_BLACKOUT' && cinematicPhase !== 'ORION_REBOOT') return;
+    audio.unlock();
+    audio.playStaticPulse(0.18);
+    audio.playRebootWarning(true);
+    dom.blackoutPhaseTag.textContent = 'ORION REBOOTED';
+    dom.blackoutPhaseTag.style.color = '#FCA311';
+    dom.blackoutIntegrityVal.textContent = '23% — CONTAINMENT HOLDING';
+    dom.blackoutIntegrityFill.style.width = '23%';
+    enterDocksideOrbit(true);
+  }
+
+  function startIntroSequence() {
+    clearIntroTimers();
+    cinematicPhase = 'BOOT_BLACKOUT';
+    dom.overlayMenu.classList.add('hidden');
+    dom.hud.classList.add('hud-hidden');
+    dom.overlayBlackout.classList.remove('hidden', 'iris-open');
+    dom.blackoutPhaseTag.textContent = 'EMERGENCY BLACKOUT';
+    dom.blackoutPhaseTag.style.color = '#FF2A54';
+    dom.blackoutIntegrityVal.textContent = 'CRITICAL';
+    dom.blackoutIntegrityFill.style.width = '8%';
+
+    [dom.blackoutLine0, dom.blackoutLine1, dom.blackoutLine2].forEach((el) => {
+      el.textContent = '';
+      el.classList.remove('visible');
+    });
+
+    introTimers.push(setTimeout(() => {
+      dom.blackoutLine0.textContent = '[ORION // DEGRADED]: "Warning... critical hull stress. Six-DOF attitude control... failing. Unknown external interference detected."';
+      dom.blackoutLine0.classList.add('visible');
+      dom.blackoutIntegrityVal.textContent = '11% — ANOMALY SURGE';
+      dom.blackoutIntegrityFill.style.width = '11%';
+      audio.playRebootWarning(false);
+    }, 100));
+
+    introTimers.push(setTimeout(() => {
+      cinematicPhase = 'ORION_REBOOT';
+      dom.blackoutLine1.textContent = '[UNKNOWN VOICE]: "Can anyone hear me? Do not let it reach the-"';
+      dom.blackoutLine1.classList.add('visible');
+      dom.blackoutPhaseTag.textContent = 'SIGNAL INTRUSION';
+      dom.blackoutIntegrityFill.style.width = '16%';
+      audio.playStaticPulse(0.45);
+    }, 1150));
+
+    introTimers.push(setTimeout(() => {
+      dom.blackoutLine2.textContent = '[ORION // REBOOTING]: "Pilot identity confirmed. Welcome back, Commander. Structural integrity at 23 percent. Emergency containment holding."';
+      dom.blackoutLine2.classList.add('visible');
+      dom.blackoutPhaseTag.textContent = 'ORION REBOOTED';
+      dom.blackoutPhaseTag.style.color = '#FCA311';
+      dom.blackoutIntegrityVal.textContent = '23% — CONTAINMENT HOLDING';
+      dom.blackoutIntegrityFill.style.width = '23%';
+      audio.playRebootWarning(true);
+      dom.overlayMenu.classList.remove('hidden');
+      dom.overlayBlackout.classList.add('iris-open');
+    }, 2200));
+
+    introTimers.push(setTimeout(() => {
+      enterDocksideOrbit(false);
+    }, 3500));
+  }
 
   function showToast(msg) {
     dom.toast.textContent = msg;
@@ -294,6 +394,7 @@ export function createUIManager({ world, audio, flight }) {
   function launchFlight() {
     audio.unlock();
     audio.playTacticalClick(true);
+    audio.playLaunchSpoolUp(1.4);
     STATE.callsign = sanitizeCallsign(dom.inputCallsign.value || STATE.callsign);
     dom.inputCallsign.value = STATE.callsign;
     persistProfiles();
@@ -306,12 +407,14 @@ export function createUIManager({ world, audio, flight }) {
     STATE.playing = false;
     STATE.paused = false;
     STATE.drydockOpen = false;
+    cinematicPhase = 'LAUNCH_TRANSITION';
     dom.overlayMenu.classList.add('hidden');
     flight.requestSafePointerLock();
   }
 
   function returnToMainMenu() {
     persistProfiles();
+    cinematicPhase = 'DOCKSIDE_ORBIT';
     STATE.playing = false;
     STATE.launching = false;
     STATE.paused = false;
@@ -756,12 +859,27 @@ export function createUIManager({ world, audio, flight }) {
     dom.inputCallsign.value = STATE.callsign;
   });
 
+  // Blackout / Reboot Intro Skip Listeners
+  const onIntroKeyDown = (e) => {
+    if (cinematicPhase === 'BOOT_BLACKOUT' || cinematicPhase === 'ORION_REBOOT') {
+      if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        skipIntro();
+      }
+    }
+  };
+  dom.overlayBlackout.addEventListener('click', skipIntro);
+  dom.btnSkipIntro.addEventListener('click', (e) => { e.stopPropagation(); skipIntro(); });
+  window.addEventListener('keydown', onIntroKeyDown);
+
   document.querySelectorAll('#ship-selector .ship-card').forEach((card) => {
     card.addEventListener('click', () => {
       audio.unlock();
+      audio.playTacticalClick(true);
       const k = card.dataset.ship;
       if (!SHIP_CLASSES[k]) return;
       STATE.shipClass = k;
+      world.triggerHullMaterialize(k);
       recomputeProgression(false);
       STATE.hull = STATE.maxHull;
       persistProfiles();
@@ -901,10 +1019,16 @@ export function createUIManager({ world, audio, flight }) {
   }
 
   function dispose() {
+    clearIntroTimers();
+    window.removeEventListener('keydown', onIntroKeyDown);
     unsubscribe();
   }
 
   return {
+    startIntroSequence,
+    skipIntro,
+    setCinematicPhase,
+    getCinematicPhase,
     showToast,
     syncAudioButtons,
     toggleAudioMute,

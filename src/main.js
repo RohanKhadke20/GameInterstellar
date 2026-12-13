@@ -52,12 +52,13 @@ flight.attachInputs({
   onToggleFloodlight: () => world.toggleFloodlights()
 });
 
-// Boot application state & visuals
+// Boot application state, visuals & Phase 1 Opening Blackout sequence
 ui.syncAudioButtons();
 world.applyQualityPreset(STATE.quality);
 recomputeProgression(false);
 STATE.hull = STATE.maxHull;
 ui.refreshPilotUI();
+ui.startIntroSequence();
 
 // Main requestAnimationFrame Simulation Loop
 let lastNow = performance.now();
@@ -75,7 +76,25 @@ function tick(now) {
   world.evaluateAutoAdaptiveScaler(now, rawMs);
   world.updateEnvironment(dt, elapsed);
 
-  const { curSpd, isBoosting, maxSpd } = flight.stepFlightPhysics(dt, rawDt, elapsed);
+  const phase = ui.getCinematicPhase();
+  let curSpd = 0;
+  let isBoosting = false;
+  let maxSpd = (SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard).baseSpeed;
+
+  if (phase === 'ACTIVE_FLIGHT') {
+    const step = flight.stepFlightPhysics(dt, rawDt, elapsed);
+    curSpd = step.curSpd;
+    isBoosting = step.isBoosting;
+    maxSpd = step.maxSpd;
+  } else {
+    world.updateCinematicCamera(dt, rawDt, elapsed, phase, {
+      onShowHud: () => ui.showHud(),
+      onLaunchComplete: (cls) => {
+        ui.setCinematicPhase('ACTIVE_FLIGHT');
+        ui.onLaunchComplete(cls);
+      }
+    });
+  }
 
   if (STATE.playing && !STATE.tourCompleted) {
     if (STATE.tourStep === 0 && SCRATCH.thrust.lengthSq() > 0.001) {
@@ -92,7 +111,7 @@ function tick(now) {
     STATE.energy > 1.5;
 
   const { bestAst, bestDist, extracting, dForge, inShip } = world.updateCombatAndHarvest(dt, {
-    isBoosting,
+    isBoosting: isBoosting || phase === 'LAUNCH_TRANSITION',
     wantsMining,
     onOreCollected: (oreType) => audioEngine.playCrystalPickup(oreType)
   });

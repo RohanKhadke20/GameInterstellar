@@ -457,6 +457,7 @@ export function createWorldScene(canvas) {
 
   // Player Ship Rig, Exterior Ship (Menu Orbit), Cockpit, Floodlight, Beams, Sparks, Ore & Trails
   const shipGroup = new THREE.Group();
+  shipGroup.position.set(-14, 10, -28);
   scene.add(shipGroup);
   shipGroup.add(camera);
 
@@ -479,22 +480,142 @@ export function createWorldScene(canvas) {
     }
   }
 
+  // Distinct 3-Class Procedural Ship Hulls + Wireframe Materialize + Launch Exhaust Plumes
   const shipExterior = new THREE.Group();
   shipGroup.add(shipExterior);
+  const hullExtMat = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.38, metalness: 0.86, flatShading: true });
+  const trimExtMat = new THREE.MeshStandardMaterial({ color: 0xe5e5e5, roughness: 0.32, metalness: 0.9 });
+  const holoWireMat = new THREE.MeshBasicMaterial({
+    color: 0xfca311,
+    wireframe: true,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const plumeMat = new THREE.MeshBasicMaterial({
+    color: 0xfca311,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+
+  const hullVariants = {};
+  const launchPlumes = [];
+  let activeHullKey = STATE.shipClass || 'vanguard';
+  let materializeTimer = 0;
+
+  function addHullPart(parent, wireParent, geo, mat, pos = [0, 0, 0], rot = [0, 0, 0], scale = [1, 1, 1]) {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.rotation.set(rot[0], rot[1], rot[2]);
+    mesh.scale.set(scale[0], scale[1], scale[2]);
+    parent.add(mesh);
+
+    const wMesh = new THREE.Mesh(geo, holoWireMat);
+    wMesh.position.copy(mesh.position);
+    wMesh.rotation.copy(mesh.rotation);
+    wMesh.scale.copy(mesh.scale).multiplyScalar(1.03);
+    wireParent.add(wMesh);
+    return mesh;
+  }
+
   {
-    const hullExt = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.4, metalness: 0.85, flatShading: true });
-    const trimExt = new THREE.MeshStandardMaterial({ color: 0xe5e5e5, roughness: 0.35, metalness: 0.88 });
-    shipExterior.add(new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.15, 5.4), hullExt));
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(1.3, 2.6, 6), trimExt);
-    nose.rotation.x = -Math.PI * 0.5;
-    nose.position.z = -3.9;
-    shipExterior.add(nose);
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.25, 2.1), hullExt);
-    wing.position.set(0, -0.1, 0.6);
-    shipExterior.add(wing);
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.65, 2.0), rigAccentMat);
-    canopy.position.set(0, 0.72, -1.0);
-    shipExterior.add(canopy);
+    const plumeGeo = new THREE.ConeGeometry(0.45, 3.8, 10);
+    plumeGeo.rotateX(Math.PI * 0.5);
+    plumeGeo.translate(0, 0, 1.9);
+
+    const makeVariant = (key, builder) => {
+      const root = new THREE.Group();
+      const solid = new THREE.Group();
+      const wire = new THREE.Group();
+      const plumes = new THREE.Group();
+      plumes.visible = false;
+      builder(solid, wire, plumes);
+      root.add(solid, wire, plumes);
+      root.visible = key === activeHullKey;
+      shipExterior.add(root);
+      hullVariants[key] = { root, solid, wire, plumes };
+    };
+
+    // 1. Vanguard Scout: Sleek twin-nacelle reconnaissance hull
+    const vBodyGeo = new THREE.CylinderGeometry(0.55, 0.95, 4.8, 8);
+    vBodyGeo.rotateX(Math.PI * 0.5);
+    const vNoseGeo = new THREE.ConeGeometry(0.6, 2.4, 8);
+    vNoseGeo.rotateX(-Math.PI * 0.5);
+    const vWingGeo = new THREE.BoxGeometry(5.6, 0.16, 1.5);
+    const vNacelleGeo = new THREE.CylinderGeometry(0.36, 0.42, 3.2, 8);
+    vNacelleGeo.rotateX(Math.PI * 0.5);
+    const vCanopyGeo = new THREE.BoxGeometry(0.82, 0.48, 1.9);
+    makeVariant('vanguard', (s, w, p) => {
+      addHullPart(s, w, vBodyGeo, hullExtMat, [0, 0, 0]);
+      addHullPart(s, w, vNoseGeo, trimExtMat, [0, 0, -3.5]);
+      addHullPart(s, w, vWingGeo, hullExtMat, [0, -0.08, 0.55]);
+      addHullPart(s, w, vCanopyGeo, rigAccentMat, [0, 0.52, -0.8]);
+      for (const side of [-1, 1]) {
+        addHullPart(s, w, vNacelleGeo, trimExtMat, [side * 2.1, 0.05, 0.9]);
+        const pm = new THREE.Mesh(plumeGeo, plumeMat);
+        pm.position.set(side * 2.1, 0.05, 2.55);
+        p.add(pm);
+        launchPlumes.push(pm);
+      }
+    });
+
+    // 2. Titan Hauler: Heavy industrial multi-pod ore carrier
+    const tSpineGeo = new THREE.BoxGeometry(2.3, 1.35, 6.2);
+    const tProwGeo = new THREE.BoxGeometry(3.2, 1.5, 1.4);
+    const tStrutGeo = new THREE.BoxGeometry(7.2, 0.35, 1.1);
+    const tPodGeo = new THREE.CylinderGeometry(0.82, 0.82, 2.5, 8);
+    tPodGeo.rotateX(Math.PI * 0.5);
+    const tBridgeGeo = new THREE.BoxGeometry(1.6, 0.85, 1.7);
+    makeVariant('titan', (s, w, p) => {
+      addHullPart(s, w, tSpineGeo, hullExtMat, [0, 0, 0]);
+      addHullPart(s, w, tProwGeo, trimExtMat, [0, -0.1, -3.2]);
+      addHullPart(s, w, tStrutGeo, trimExtMat, [0, 0, -0.8]);
+      addHullPart(s, w, tStrutGeo, trimExtMat, [0, 0, 1.6]);
+      addHullPart(s, w, tBridgeGeo, rigAccentMat, [0, 0.95, -1.8]);
+      for (const side of [-1, 1]) {
+        addHullPart(s, w, tPodGeo, trimExtMat, [side * 2.8, -0.15, -0.8]);
+        addHullPart(s, w, tPodGeo, hullExtMat, [side * 2.8, -0.15, 1.6]);
+        const pm = new THREE.Mesh(plumeGeo, plumeMat);
+        pm.position.set(side * 0.85, 0, 3.1);
+        pm.scale.set(1.3, 1.3, 1.1);
+        p.add(pm);
+        launchPlumes.push(pm);
+      }
+    });
+
+    // 3. Specter Interceptor: Angular delta-wing precision hull
+    const sCoreGeo = new THREE.ConeGeometry(0.95, 6.4, 4);
+    sCoreGeo.rotateX(-Math.PI * 0.5);
+    const sDeltaGeo = new THREE.ConeGeometry(2.7, 4.4, 4);
+    sDeltaGeo.rotateX(-Math.PI * 0.5);
+    const sFinGeo = new THREE.BoxGeometry(0.14, 1.25, 1.6);
+    const sCanopyGeo = new THREE.BoxGeometry(0.65, 0.38, 2.1);
+    makeVariant('specter', (s, w, p) => {
+      addHullPart(s, w, sCoreGeo, hullExtMat, [0, 0, -0.8], [0, 0, Math.PI * 0.25]);
+      addHullPart(s, w, sDeltaGeo, hullExtMat, [0, -0.05, 0.8], [0, 0, Math.PI * 0.25], [1.65, 0.16, 1.0]);
+      addHullPart(s, w, sCanopyGeo, rigAccentMat, [0, 0.42, -1.1]);
+      for (const side of [-1, 1]) {
+        addHullPart(s, w, sFinGeo, trimExtMat, [side * 1.4, 0.45, 1.5], [0, 0, side * -0.45]);
+      }
+      const pm = new THREE.Mesh(plumeGeo, plumeMat);
+      pm.position.set(0, 0, 2.5);
+      pm.scale.set(1.15, 1.15, 1.3);
+      p.add(pm);
+      launchPlumes.push(pm);
+    });
+  }
+
+  function triggerHullMaterialize(shipKey = STATE.shipClass) {
+    const key = hullVariants[shipKey] ? shipKey : 'vanguard';
+    activeHullKey = key;
+    for (const k of Object.keys(hullVariants)) {
+      hullVariants[k].root.visible = k === key;
+    }
+    materializeTimer = 0.55;
+    holoWireMat.color.setHex(SHIP_CLASSES[key]?.accentHex || 0xfca311);
   }
 
   const floodLight = new THREE.SpotLight(0xdaf4ff, 180, 260, Math.PI * 0.24, 0.55, 1.35);
@@ -698,10 +819,117 @@ export function createWorldScene(canvas) {
   function syncProgressionVisuals() {
     const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
     rigAccentMat.color.setHex(cls.accentHex);
+    if (STATE.shipClass !== activeHullKey) {
+      triggerHullMaterialize(STATE.shipClass);
+    }
     const tc = TRAIL_COLORS[STATE.thrusterTrail] || TRAIL_COLORS.amber;
     trailMat.color.setHex(tc.hex);
+    plumeMat.color.setHex(tc.hex);
     asteroidShaderMat.uniforms.uScannerMax.value = STATE.scannerRange;
     syncStarForgeVisuals(getConstructedSegments());
+  }
+
+  let camOrbitInitialized = false;
+  function updateCinematicCamera(dt, rawDt, elapsed, phase, callbacks = {}) {
+    shipGroup.updateMatrixWorld();
+
+    if (materializeTimer > 0) {
+      materializeTimer = Math.max(0, materializeTimer - dt);
+      const t = materializeTimer / 0.55;
+      holoWireMat.opacity = Math.min(0.95, t * 1.45);
+      const pop = 1.0 - t * 0.12;
+      shipExterior.scale.setScalar(pop);
+    } else {
+      holoWireMat.opacity = 0;
+      shipExterior.scale.setScalar(1.0);
+    }
+
+    const activeVariant = hullVariants[activeHullKey] || hullVariants.vanguard;
+    if (phase === 'LAUNCH_TRANSITION') {
+      cockpitRig.visible = false;
+      shipExterior.visible = true;
+      if (activeVariant) activeVariant.plumes.visible = true;
+
+      STATE.launchProgress = Math.min(1, STATE.launchProgress + Math.min(0.12, rawDt) / 1.4);
+      const t = STATE.launchProgress;
+      const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+      // Ignite exhaust plumes & stream trail bursts behind hull
+      plumeMat.opacity = Math.min(0.95, Math.sin(t * Math.PI) * 1.2 + 0.35);
+      for (let i = 0; i < launchPlumes.length; i++) {
+        launchPlumes[i].scale.z = 1.0 + Math.sin(elapsed * 45 + i) * 0.28 + t * 0.65;
+      }
+      if (ease < 0.78) {
+        SCRATCH.fwd.set(0, 0, -1).applyQuaternion(shipGroup.quaternion);
+        SCRATCH.up.set(0, 1, 0).applyQuaternion(shipGroup.quaternion);
+        SCRATCH.emitterWorld.copy(shipGroup.position).addScaledVector(SCRATCH.fwd, -3.1);
+        spawnThrusterTrail(SCRATCH.emitterWorld, SCRATCH.toCenter.copy(SCRATCH.fwd).negate(), true);
+      }
+
+      camera.position.lerpVectors(SCRATCH.launchStartPos, SCRATCH.zeroVec, ease);
+      camera.quaternion.slerpQuaternions(SCRATCH.launchStartQuat, SCRATCH.idQuat, ease);
+
+      const targetFov = CONFIG.physics.baseFov + Math.sin(ease * Math.PI) * 9.5;
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      }
+
+      if (ease > 0.72) {
+        shipExterior.visible = false;
+        if (activeVariant) activeVariant.plumes.visible = false;
+        cockpitRig.visible = true;
+        callbacks.onShowHud?.();
+      }
+      if (STATE.launchProgress >= 1) {
+        STATE.launching = false;
+        STATE.playing = true;
+        shipExterior.visible = false;
+        if (activeVariant) activeVariant.plumes.visible = false;
+        cockpitRig.visible = true;
+        camera.position.set(0, 0, 0);
+        camera.quaternion.identity();
+        camera.fov = CONFIG.physics.baseFov;
+        camera.updateProjectionMatrix();
+        callbacks.onLaunchComplete?.(SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard);
+      }
+      return;
+    }
+
+    // Damped Dockside Orbital Camera (Phase 1 -> Phase 2)
+    cockpitRig.visible = false;
+    shipExterior.visible = true;
+    shipExterior.position.y = Math.sin(elapsed * 1.35) * 0.24;
+    shipExterior.rotation.z = Math.sin(elapsed * 0.85) * 0.04;
+    if (activeVariant) activeVariant.plumes.visible = false;
+    plumeMat.opacity = 0;
+
+    const orbitAng = elapsed * 0.21 + 0.55;
+    const f = SCRATCH.toCenter.copy(shipGroup.position);
+    const rad = 13.8;
+    SCRATCH.menuCamWorld.set(
+      f.x + Math.sin(orbitAng) * rad,
+      f.y + 3.4 + Math.sin(elapsed * 0.35) * 1.1,
+      f.z + Math.cos(orbitAng) * rad
+    );
+    SCRATCH.hitPoint.set(f.x + 1.2, f.y + 0.4, f.z - 2.0);
+    SCRATCH.menuLookMat.lookAt(SCRATCH.menuCamWorld, SCRATCH.hitPoint, SCRATCH.axisY);
+    SCRATCH.menuCamQuat.setFromRotationMatrix(SCRATCH.menuLookMat);
+    SCRATCH.invShipMat.copy(shipGroup.matrixWorld).invert();
+    SCRATCH.invQuat.copy(shipGroup.quaternion).invert();
+
+    SCRATCH.localShip.copy(SCRATCH.menuCamWorld).applyMatrix4(SCRATCH.invShipMat);
+    SCRATCH.rotQuat.copy(SCRATCH.invQuat).multiply(SCRATCH.menuCamQuat);
+
+    if (!camOrbitInitialized) {
+      camera.position.copy(SCRATCH.localShip);
+      camera.quaternion.copy(SCRATCH.rotQuat);
+      camOrbitInitialized = true;
+    } else {
+      const alpha = 1 - Math.exp(-Math.min(1, dt * 4.5));
+      camera.position.lerp(SCRATCH.localShip, alpha);
+      camera.quaternion.slerp(SCRATCH.rotQuat, alpha);
+    }
   }
 
   function toggleFloodlights() {
@@ -1001,6 +1229,8 @@ export function createWorldScene(canvas) {
     evaluateAutoAdaptiveScaler,
     handleViewportResize,
     syncProgressionVisuals,
+    triggerHullMaterialize,
+    updateCinematicCamera,
     toggleFloodlights,
     triggerSonarWave,
     spawnForgeSparks: (mineralType, count = 18) => spawnSparks(CONFIG.world.starForgePos, MINERAL_TYPES[mineralType].color, count),

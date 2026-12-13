@@ -416,6 +416,118 @@
       color: #FCA311;
     }
 
+    /* Phase 1: Pitch-Black Opening Blackout & ORION AI Reboot Overlay */
+    #overlay-blackout {
+      position: fixed;
+      inset: 0;
+      z-index: 45;
+      background: #000000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+      transition: opacity 0.9s ease;
+      cursor: pointer;
+    }
+    #overlay-blackout.iris-open {
+      background: radial-gradient(circle at center, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.65) 55%, rgba(0, 0, 0, 0.98) 100%);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .blackout-scanlines {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(255, 255, 255, 0.025) 0px,
+        rgba(255, 255, 255, 0.025) 1px,
+        transparent 1px,
+        transparent 4px
+      );
+      opacity: 0.7;
+      animation: crtFlicker 0.16s infinite alternate;
+    }
+    @keyframes crtFlicker {
+      0% { opacity: 0.52; }
+      100% { opacity: 0.78; }
+    }
+    .blackout-terminal {
+      position: relative;
+      z-index: 2;
+      width: min(640px, 92vw);
+      background: rgba(0, 0, 0, 0.88);
+      border: 1px solid #14213D;
+      border-left: 4px solid #FCA311;
+      border-radius: 5px;
+      padding: 20px 24px;
+      box-shadow: 0 0 42px rgba(20, 33, 61, 0.55);
+      text-align: left;
+    }
+    .blackout-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      color: #FCA311;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(20, 33, 61, 0.9);
+      padding-bottom: 6px;
+    }
+    .blackout-integrity-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10px;
+      font-weight: 700;
+      color: #E5E5E5;
+      margin-bottom: 4px;
+    }
+    .blackout-integrity-bar {
+      width: 100%;
+      height: 6px;
+      background: rgba(20, 33, 61, 0.6);
+      border: 1px solid #14213D;
+      border-radius: 2px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .blackout-integrity-fill {
+      height: 100%;
+      width: 12%;
+      background: linear-gradient(90deg, #FF2A54, #FCA311);
+      transition: width 0.55s ease;
+    }
+    .blackout-log {
+      min-height: 108px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #E5E5E5;
+    }
+    .blackout-line {
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+    .blackout-line.visible { opacity: 1; transform: translateY(0); }
+    .blackout-line.degraded { color: #FCA311; }
+    .blackout-line.unknown { color: #FF2A54; text-shadow: 2px 0 rgba(0, 245, 212, 0.45); letter-spacing: 0.04em; }
+    .blackout-line.reboot { color: #FFFFFF; }
+    .blackout-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 14px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(20, 33, 61, 0.8);
+      font-size: 10px;
+      color: var(--dim);
+    }
+
     /* Glassmorphic Overlays (Auth/Login, Orbital Shop & Drydock, Pause, Controls) */
     .overlay-screen {
       position: fixed;
@@ -424,10 +536,18 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      background: linear-gradient(140deg, rgba(0, 0, 0, 0.44), rgba(20, 33, 61, 0.36));
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
+      background: linear-gradient(140deg, rgba(0, 0, 0, 0.36), rgba(20, 33, 61, 0.28));
+      backdrop-filter: blur(5px);
+      -webkit-backdrop-filter: blur(5px);
       padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    }
+
+    #overlay-menu .modal-card {
+      background: rgba(0, 0, 0, 0.75);
+      border: 1px solid #14213D;
+      border-top: 3px solid #FCA311;
+      backdrop-filter: blur(7px);
+      -webkit-backdrop-filter: blur(7px);
     }
 
     .modal-card {
@@ -712,7 +832,7 @@
       <div class="bottom-left-col">
         <div id="comms-tip-card" class="hidden">
           <div class="comms-head">
-            <span>TACTICAL COMMS // ONBOARDING</span>
+            <span>ORION COMMS // FLIGHT BRIEF</span>
             <span class="comms-step" id="tip-step">1/5</span>
           </div>
           <div id="tip-title">6-DOF FLIGHT &amp; BOOST</div>
@@ -844,8 +964,35 @@
     <div class="joy-zone" id="joy-right"><div class="joy-knob" id="knob-right"></div></div>
   </div>
 
+  <!-- Phase 1: Opening Blackout & ORION AI Reboot Sequence -->
+  <div id="overlay-blackout" role="dialog" aria-label="ORION Emergency Reboot">
+    <div class="blackout-scanlines"></div>
+    <div class="blackout-terminal">
+      <div class="blackout-head">
+        <span>ASTROLITH // CHRONICLES OF THE UNKNOWN SECTOR</span>
+        <span id="blackout-phase-tag" style="color:#FF2A54;">EMERGENCY BLACKOUT</span>
+      </div>
+      <div class="blackout-integrity-row">
+        <span>ORION CORE // STRUCTURAL INTEGRITY</span>
+        <strong id="blackout-integrity-val" style="color:#FCA311;">CRITICAL</strong>
+      </div>
+      <div class="blackout-integrity-bar">
+        <div class="blackout-integrity-fill" id="blackout-integrity-fill"></div>
+      </div>
+      <div class="blackout-log">
+        <div class="blackout-line degraded" id="blackout-line-0"></div>
+        <div class="blackout-line unknown" id="blackout-line-1"></div>
+        <div class="blackout-line reboot" id="blackout-line-2"></div>
+      </div>
+      <div class="blackout-footer">
+        <span>CLICK OR PRESS [SPACE] TO BYPASS DIAGNOSTICS</span>
+        <button id="btn-skip-intro" class="hud-btn-mini">SKIP INTRO</button>
+      </div>
+    </div>
+  </div>
+
   <!-- UI_AUTH: Translucent Glassmorphic Pilot Login & Main Menu -->
-  <div id="overlay-menu" class="overlay-screen">
+  <div id="overlay-menu" class="overlay-screen hidden">
     <div class="modal-card">
       <div class="brand-sub">6-DOF DEEP-SPACE EXPLORATION &amp; ORBITAL FABRICATION</div>
       <h1 class="brand-title">ASTROLITH // <span>STAR-FORGE</span></h1>
@@ -908,7 +1055,7 @@
       </div>
 
       <div class="menu-actions">
-        <button id="btn-launch" class="btn-primary">LAUNCH VESSEL</button>
+        <button id="btn-launch" class="btn-primary">INITIALIZE LAUNCH</button>
       </div>
     </div>
   </div>
