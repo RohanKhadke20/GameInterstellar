@@ -46,7 +46,7 @@ function handleSonarTrigger() {
     emitStateChange('toast', { message: `INSUFFICIENT CAPACITOR (${CONFIG.world.sonarCost} REQ)` });
     return;
   }
-  const contacts = world.triggerSonarWave();
+  const contacts = world.triggerSonarWave(() => audioEngine.playBeaconDecrypt());
   if (!contacts) return;
   STATE.energy = Math.max(0, STATE.energy - CONFIG.world.sonarCost);
   audioEngine.playSonarPing();
@@ -149,7 +149,7 @@ function tick(now) {
   const { bestAst, bestDist, extracting, dForge, inShip } = world.updateCombatAndHarvest(dt, {
     isBoosting: isBoosting || phase === 'LAUNCH_TRANSITION',
     wantsMining,
-    onOreCollected: (oreType) => audioEngine.playCrystalPickup(oreType)
+    onOreCollected: (oreType, comboStep) => audioEngine.playCrystalPickup(oreType, comboStep)
   });
 
   if (dForge > 54) STATE.dockAutoSuppressed = false;

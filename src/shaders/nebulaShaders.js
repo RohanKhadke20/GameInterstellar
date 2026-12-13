@@ -238,7 +238,9 @@ export const SHADERS = {
       litRock += vec3(0.14, 0.34, 0.52) * pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.85;
 
       float pulse = 0.82 + 0.18 * sin(uTime * 2.3 + seed * 11.0);
+      float veinFresnel = pow(1.0 - max(dot(N, V), 0.0), 2.6) * (0.22 + 0.78 * veinMask) * step(0.04, oreRatio);
       vec3 emissiveVein = veinColor * veinMask * (1.45 * pulse + hitFlash * 2.2) * (0.35 + 0.65 * oreRatio);
+      emissiveVein += veinColor * veinFresnel * (0.48 * pulse + 0.25);
 
       float distFromShip = length(vWorldPos - uShipPos);
       float inRange = step(distFromShip, uScannerMax);
@@ -274,5 +276,90 @@ export const SHADERS = {
       float rim = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.2);
       gl_FragColor = vec4(uColor, rim * uOpacity);
     }
-  `
+  `,
+
+  starStreakVertex: /* glsl */`
+    attribute vec3 aSeed;
+    attribute float aTip;
+    uniform float uTime;
+    uniform vec3 uCamPos;
+    uniform float uBoxSize;
+    uniform vec3 uBoostDir;
+    uniform float uBoostIntensity;
+    uniform float uWarpOffset;
+    varying float vTip;
+    varying float vAlpha;
+    varying float vHue;
+    void main() {
+      float halfBox = uBoxSize * 0.5;
+      vec3 basePos = position + uBoostDir * (-uWarpOffset);
+      vec3 rel = mod(basePos - uCamPos + halfBox, uBoxSize) - halfBox;
+      float streakLen = uBoostIntensity * (14.0 + aSeed.x * 24.0);
+      vec3 worldP = rel + uCamPos - uBoostDir * (aTip * streakLen);
+      vTip = aTip;
+      vHue = aSeed.z;
+      vAlpha = uBoostIntensity * (1.0 - smoothstep(halfBox * 0.5, halfBox * 0.98, length(rel))) * (1.0 - aTip * 0.85);
+      gl_Position = projectionMatrix * viewMatrix * vec4(worldP, 1.0);
+    }
+  `,
+
+  starStreakFragment: /* glsl */`
+    varying float vTip;
+    varying float vAlpha;
+    varying float vHue;
+    void main() {
+      if (vAlpha < 0.01) discard;
+      vec3 col = mix(vec3(0.0, 0.96, 0.83), vec3(1.0, 1.0, 1.0), smoothstep(0.25, 0.7, vHue));
+      if (vHue > 0.76) col = vec3(0.988, 0.639, 0.067);
+      gl_FragColor = vec4(col, vAlpha * 0.72);
+    }
+  `,
+
+  screenPulseShader: {
+    uniforms: {
+      tDiffuse: { value: null },
+      uTime: { value: 0 },
+      uChromatic: { value: 0 },
+      uThermalPulse: { value: 0 },
+      uMagnetarPulse: { value: 0 },
+      uImpactFlash: { value: 0 }
+    },
+    vertexShader: /* glsl */`
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform sampler2D tDiffuse;
+      uniform float uTime;
+      uniform float uChromatic;
+      uniform float uThermalPulse;
+      uniform float uMagnetarPulse;
+      uniform float uImpactFlash;
+      varying vec2 vUv;
+      void main() {
+        vec2 centered = vUv - 0.5;
+        float r2 = dot(centered, centered);
+        float pulseTotal = uChromatic + uThermalPulse * 0.45 + uMagnetarPulse * 0.55 + uImpactFlash * 0.85;
+        if (pulseTotal <= 0.002) {
+          gl_FragColor = texture2D(tDiffuse, vUv);
+          return;
+        }
+        float wave = 0.75 + 0.25 * sin(uTime * 12.0 + r2 * 18.0);
+        vec2 offset = centered * (0.014 * pulseTotal * wave * (0.4 + r2 * 2.2));
+        float r = texture2D(tDiffuse, vUv + offset).r;
+        float g = texture2D(tDiffuse, vUv).g;
+        float b = texture2D(tDiffuse, vUv - offset).b;
+        vec3 col = vec3(r, g, b);
+
+        float edge = smoothstep(0.18, 0.68, length(centered));
+        col += vec3(0.988, 0.639, 0.067) * edge * uThermalPulse * 0.24 * (0.65 + 0.35 * sin(uTime * 9.0));
+        col += vec3(0.0, 0.96, 0.83) * edge * uMagnetarPulse * 0.22 * (0.65 + 0.35 * sin(uTime * 7.0));
+        col += vec3(1.0, 0.165, 0.329) * edge * uImpactFlash * 0.32;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  }
 };

@@ -224,6 +224,11 @@ export function createUIManager({ world, audio, flight }) {
     const txt = STATE.audioEnabled ? 'SFX: ON' : 'SFX: OFF';
     document.getElementById('btn-hud-audio').textContent = txt;
     document.getElementById('btn-menu-audio').textContent = txt;
+    const rmBtn = document.getElementById('btn-pause-reduced-motion');
+    if (rmBtn) {
+      rmBtn.textContent = STATE.reducedMotion ? 'REDUCED MOTION: ON' : 'REDUCED MOTION: OFF';
+      rmBtn.classList.toggle('active', STATE.reducedMotion);
+    }
   }
 
   function toggleAudioMute() {
@@ -574,6 +579,7 @@ export function createUIManager({ world, audio, flight }) {
     const dockCamWorldQuat = new THREE.Quaternion();
     const dockCamWorldPos = new THREE.Vector3();
     const sonarCandidates = [];
+    const localQueryBuf = [];
     let lastScanHighlight = 0;
     let lastRadarPx = 0;
 
@@ -593,8 +599,11 @@ export function createUIManager({ world, audio, flight }) {
     function refreshSonarClusterTargets() {
       sonarCandidates.length = 0;
       const maxRange = Math.max(STATE.scannerRange, 180);
-      for (let i = 0; i < asteroids.length; i++) {
-        const a = asteroids[i];
+      const list = world.queryLocalAsteroids
+        ? world.queryLocalAsteroids(shipGroup.position, maxRange, localQueryBuf)
+        : asteroids;
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
         if (a.respawnTimer > 0 || a.ore <= 0) continue;
         const d = shipGroup.position.distanceTo(a.position);
         if (d <= maxRange) sonarCandidates.push({ a, d, tier: a.mineralType });
@@ -806,9 +815,12 @@ export function createUIManager({ world, audio, flight }) {
       }
       const scanActive = STATE.scanHighlight > 0.01;
       const unitPx = Math.max(1.6, w * 0.013);
+      const radarList = world.queryLocalAsteroids
+        ? world.queryLocalAsteroids(dockCamWorldPos, radarRange, localQueryBuf)
+        : asteroids;
 
-      for (let i = 0; i < asteroids.length; i++) {
-        const a = asteroids[i];
+      for (let i = 0; i < radarList.length; i++) {
+        const a = radarList[i];
         if (a.respawnTimer > 0) continue;
         SCRATCH.radarLocal.subVectors(a.position, dockCamWorldPos);
         if (SCRATCH.radarLocal.lengthSq() > radarRange * radarRange) continue;
@@ -960,12 +972,13 @@ export function createUIManager({ world, audio, flight }) {
 
     document.getElementById('val-boost').textContent = isBoosting ? 'BOOST' : (STATE.flightAssist ? 'CRUISE' : 'DRIFT');
     document.getElementById('hud-fps').textContent = `${STATE.fps} FPS (${STATE.avgFrameMs.toFixed(0)}ms)`;
+    const magTag = STATE.magnetarCycle?.phase === 'CALM' ? 'MAGNETAR CALM 2X' : 'MAGNETAR SURGE';
     const zoneLabel = inShip
       ? 'DERELICT HULL'
       : (STATE.currentRegion === 'KELP_NEBULA'
         ? 'KELP NEBULA'
         : (STATE.currentRegion === 'MAGNETAR_TRENCH'
-          ? 'MAGNETAR TRENCH'
+          ? magTag
           : (STATE.currentRegion === 'DERELICT_GRAVEYARD'
             ? 'GRAVEYARD'
             : (dForge < 95 ? 'STAR-FORGE' : 'OPEN SPACE'))));
@@ -1071,12 +1084,22 @@ export function createUIManager({ world, audio, flight }) {
     dom.inputCallsign.value = STATE.callsign;
   });
 
-  // Blackout / Reboot Intro Skip Listeners
+  // Blackout / Reboot Intro Skip Listeners & Drydock Tab Hotkeys (1-5)
   const onIntroKeyDown = (e) => {
     if (cinematicPhase === 'BOOT_BLACKOUT' || cinematicPhase === 'ORION_REBOOT') {
       if (e.code === 'Space' || e.code === 'Enter') {
         e.preventDefault();
         skipIntro();
+      }
+      return;
+    }
+    if (STATE.drydockOpen && !isCallsignFocused()) {
+      const idx = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].indexOf(e.code);
+      if (idx !== -1) {
+        e.preventDefault();
+        audio.unlock();
+        audio.playSelectionTick(false);
+        setDrydockTab(DRYDOCK_TABS[idx]);
       }
     }
   };
@@ -1163,6 +1186,14 @@ export function createUIManager({ world, audio, flight }) {
 
   document.getElementById('btn-hud-audio').addEventListener('click', toggleAudioMute);
   document.getElementById('btn-menu-audio').addEventListener('click', toggleAudioMute);
+  document.getElementById('btn-pause-reduced-motion').addEventListener('click', () => {
+    audio.unlock();
+    STATE.reducedMotion = !STATE.reducedMotion;
+    audio.playSelectionTick(STATE.reducedMotion);
+    syncAudioButtons();
+    persistProfiles();
+    showToast(STATE.reducedMotion ? 'REDUCED MOTION: ON (SHAKE OFF)' : 'REDUCED MOTION: OFF (FULL SHAKE)');
+  });
 
   for (const [id, key] of [['vol-master', 'master'], ['vol-thrusters', 'thrusters'], ['vol-sfx', 'sfx']]) {
     document.getElementById(id).addEventListener('input', (e) => {

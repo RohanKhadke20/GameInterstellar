@@ -135,6 +135,11 @@ export function createTelemetryOverlay({ world, flight, audio }) {
       margin-top: 6px;
     }
     .f3-actions .f3-btn { flex: 1; text-align: center; padding: 5px 8px; }
+    @media (max-width: 440px) {
+      #f3-telemetry { width: 96vw; padding: 8px 9px; }
+      .f3-grid { grid-template-columns: 1fr; }
+      .f3-slider-row { grid-template-columns: 112px 1fr 46px; gap: 6px; }
+    }
   `;
   document.head.appendChild(styleEl);
 

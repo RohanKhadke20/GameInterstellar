@@ -27,9 +27,11 @@ export function createFlightController({ world, audio, callbacks }) {
     starForgeGroup,
     starForgeInvMatrix,
     forgeStrutColliders,
+    queryNeighborAsteroids,
     triggerArcDischargeVisual
   } = world;
   const cleanupFns = [];
+  const collisionAstBuffer = [];
   const arcOriginScratch = new THREE.Vector3();
   const magSwirlScratch = new THREE.Vector3();
   const localBoxPt = new THREE.Vector3();
@@ -70,9 +72,12 @@ export function createFlightController({ world, audio, callbacks }) {
     const R = CONFIG.physics.shipRadius;
     const bounceFactor = 1 + CONFIG.physics.restitution;
 
-    // 1. Asteroid bounding-sphere elastic collisions
-    for (let i = 0; i < asteroids.length; i++) {
-      const a = asteroids[i];
+    // 1. Asteroid bounding-sphere elastic collisions (3x3x3 spatial hash query)
+    const nearbyAsts = queryNeighborAsteroids
+      ? queryNeighborAsteroids(shipGroup.position, collisionAstBuffer)
+      : asteroids;
+    for (let i = 0; i < nearbyAsts.length; i++) {
+      const a = nearbyAsts[i];
       if (a.respawnTimer > 0) continue;
       SCRATCH.toCenter.subVectors(shipGroup.position, a.position);
       const dist = SCRATCH.toCenter.length();
@@ -325,7 +330,8 @@ export function createFlightController({ world, audio, callbacks }) {
       } else if (STATE.currentRegion === 'MAGNETAR_TRENCH') {
         SCRATCH.toCenter.subVectors(CONFIG.world.magnetarPos, shipGroup.position);
         const dMag = SCRATCH.toCenter.length();
-        fMagLocal = computeMagnetarShearForce(dMag, magK);
+        const cycleShearMult = STATE.magnetarCycle?.shearMult ?? 1.0;
+        fMagLocal = computeMagnetarShearForce(dMag, magK) * cycleShearMult;
         STATE.magnetarShearRatio = Math.max(0, Math.min(1, fMagLocal / 8.0));
         if (dMag > 0.01) {
           SCRATCH.toCenter.divideScalar(dMag);
@@ -373,11 +379,12 @@ export function createFlightController({ world, audio, callbacks }) {
     cockpitRig.position.x += (-STATE.angVel.y * 0.22 - cockpitRig.position.x) * Math.min(1, dt * 8);
     cockpitRig.position.y += (STATE.angVel.x * 0.22 - cockpitRig.position.y) * Math.min(1, dt * 8);
 
-    if (STATE.shake > 0.001) {
+    if (!STATE.reducedMotion && STATE.shake > 0.001) {
       camera.position.set((Math.random() - 0.5) * STATE.shake * 0.14, (Math.random() - 0.5) * STATE.shake * 0.14, 0);
       camera.quaternion.identity();
       STATE.shake *= Math.exp(-10 * dt);
     } else {
+      STATE.shake = 0;
       camera.position.set(0, 0, 0);
       camera.quaternion.identity();
     }

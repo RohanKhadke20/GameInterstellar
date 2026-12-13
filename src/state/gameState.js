@@ -124,6 +124,118 @@ export const ONBOARDING_TIPS = [
   { title: 'B-KEY STAR-FORGE DOCKING', body: 'Fly into the central Star-Forge Ring or press B to open the Orbital Shop & Drydock.' }
 ];
 
+export const SAVE_SCHEMA_VERSION = 2;
+
+export const ORION_LORE_FRAGMENTS = [
+  'ORION ARCHIVE 01: TITAN-IX reactor breach occurred 0.4s after Magnetar pulse alignment.',
+  'ORION ARCHIVE 02: Cryo-Comet isotope trails carry unrefined Helium-3 from the outer rim.',
+  'ORION ARCHIVE 03: Star-Forge Segment 8 stabilizes sector subspace harmonics across all buoys.'
+];
+
+export function coordToCellIndex(coord, cellSize = 120) {
+  return Math.floor(coord / cellSize);
+}
+
+export function hashCellCoords(cx, cy, cz) {
+  return `${cx}|${cy}|${cz}`;
+}
+
+export class SpatialHashGrid {
+  constructor(cellSize = 120) {
+    this.cellSize = cellSize;
+    this.cells = new Map();
+  }
+
+  clear() {
+    this.cells.clear();
+  }
+
+  insert(item, pos) {
+    const cx = coordToCellIndex(pos.x, this.cellSize);
+    const cy = coordToCellIndex(pos.y, this.cellSize);
+    const cz = coordToCellIndex(pos.z, this.cellSize);
+    const key = hashCellCoords(cx, cy, cz);
+    let bucket = this.cells.get(key);
+    if (!bucket) {
+      bucket = [];
+      this.cells.set(key, bucket);
+    }
+    bucket.push(item);
+  }
+
+  query3x3x3(pos, out = []) {
+    out.length = 0;
+    const cx0 = coordToCellIndex(pos.x, this.cellSize);
+    const cy0 = coordToCellIndex(pos.y, this.cellSize);
+    const cz0 = coordToCellIndex(pos.z, this.cellSize);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = this.cells.get(hashCellCoords(cx0 + dx, cy0 + dy, cz0 + dz));
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) out.push(bucket[i]);
+        }
+      }
+    }
+    return out;
+  }
+
+  queryRadius(pos, radius, out = []) {
+    out.length = 0;
+    const minX = coordToCellIndex(pos.x - radius, this.cellSize);
+    const maxX = coordToCellIndex(pos.x + radius, this.cellSize);
+    const minY = coordToCellIndex(pos.y - radius, this.cellSize);
+    const maxY = coordToCellIndex(pos.y + radius, this.cellSize);
+    const minZ = coordToCellIndex(pos.z - radius, this.cellSize);
+    const maxZ = coordToCellIndex(pos.z + radius, this.cellSize);
+    for (let cx = minX; cx <= maxX; cx++) {
+      for (let cy = minY; cy <= maxY; cy++) {
+        for (let cz = minZ; cz <= maxZ; cz++) {
+          const bucket = this.cells.get(hashCellCoords(cx, cy, cz));
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) out.push(bucket[i]);
+        }
+      }
+    }
+    return out;
+  }
+}
+
+export function computeMagnetarCycleState(elapsedSec = 0) {
+  const cyclePeriod = 45;
+  const calmDuration = 25;
+  const t = ((elapsedSec % cyclePeriod) + cyclePeriod) % cyclePeriod;
+  if (t < calmDuration) {
+    return {
+      phase: 'CALM',
+      shearMult: 0.25,
+      aetherYieldMult: 2.0,
+      remainingSec: Number((calmDuration - t).toFixed(2))
+    };
+  }
+  return {
+    phase: 'SURGE',
+    shearMult: 1.65,
+    aetherYieldMult: 1.0,
+    remainingSec: Number((cyclePeriod - t).toFixed(2))
+  };
+}
+
+export function computeCometTransitState(elapsedSec = 0) {
+  const cyclePeriod = 55;
+  const transitDuration = 22;
+  const cycleIndex = Math.floor(Math.max(0, elapsedSec) / cyclePeriod);
+  const t = ((elapsedSec % cyclePeriod) + cyclePeriod) % cyclePeriod;
+  const active = t < transitDuration;
+  const u = active ? t / transitDuration : 0;
+  return {
+    active,
+    cycleIndex,
+    progress: u,
+    shedding: active && u > 0.08 && u < 0.92
+  };
+}
+
 export function sanitizeCallsign(raw) {
   return (raw || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 18) || 'CMDR-ASTRA';
 }
@@ -150,27 +262,99 @@ const isTouchDevice =
   typeof window !== 'undefined' &&
   (('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || window.matchMedia('(pointer: coarse)').matches);
 
-function readStorageStore() {
-  const store = { activePilot: 'CMDR-ASTRA', profiles: {} };
+function sanitizeNumArray3(arr, fallback = [0, 0, 0]) {
+  if (!Array.isArray(arr)) return [...fallback];
+  return [0, 1, 2].map((i) => {
+    const v = Number(arr[i]);
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback[i];
+  });
+}
+
+function sanitizeProfile(raw, cs) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const defUpg = defaultUpgrades();
+  const upg = {};
+  for (const k of Object.keys(defUpg)) {
+    const val = Number(src.upgrades?.[k]);
+    upg[k] = Number.isFinite(val) ? Math.max(1, Math.min(5, Math.floor(val))) : 1;
+  }
+  const vols = src.volumes && typeof src.volumes === 'object' ? src.volumes : {};
+  const clamp01 = (v, d) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : d;
+  };
+  return {
+    callsign: sanitizeCallsign(src.callsign || cs),
+    shipClass: (src.shipClass && SHIP_CLASSES[src.shipClass]) ? src.shipClass : 'vanguard',
+    forgePoints: Number.isFinite(Number(src.forgePoints)) ? Math.max(0, Number(src.forgePoints)) : 0,
+    deposited: sanitizeNumArray3(src.deposited),
+    cargo: sanitizeNumArray3(src.cargo),
+    credits: Number.isFinite(Number(src.credits)) ? Math.max(0, Math.floor(Number(src.credits))) : 0,
+    upgrades: upg,
+    repairKits: Number.isFinite(Number(src.repairKits)) ? Math.max(0, Math.floor(Number(src.repairKits))) : 1,
+    thrusterTrail: (src.thrusterTrail && TRAIL_COLORS[src.thrusterTrail]) ? src.thrusterTrail : 'amber',
+    tourCompleted: Boolean(src.tourCompleted),
+    tourStep: Number.isFinite(Number(src.tourStep)) ? Math.max(0, Math.floor(Number(src.tourStep))) : 0,
+    contracts: Array.isArray(src.contracts) && src.contracts.length === 3
+      ? src.contracts.map((c, idx) => ({
+          ...(CONTRACT_TEMPLATES.find((t) => t.id === c?.id) || CONTRACT_TEMPLATES[idx]),
+          progress: Number.isFinite(Number(c?.progress)) ? Math.max(0, Math.floor(Number(c.progress))) : 0
+        }))
+      : generateContracts(0),
+    volumes: {
+      master: clamp01(vols.master, 0.8),
+      thrusters: clamp01(vols.thrusters, 0.75),
+      sfx: clamp01(vols.sfx, 0.85)
+    },
+    audioEnabled: typeof src.audioEnabled === 'boolean' ? src.audioEnabled : true,
+    reducedMotion: Boolean(src.reducedMotion),
+    loreDiscovered: Array.isArray(src.loreDiscovered)
+      ? src.loreDiscovered.filter((n) => Number.isInteger(n) && n >= 0 && n < ORION_LORE_FRAGMENTS.length)
+      : [],
+    quality: (src.quality && CONFIG.qualityPresets[src.quality]) ? src.quality : 'high',
+    updatedAt: Number.isFinite(Number(src.updatedAt)) ? Number(src.updatedAt) : Date.now()
+  };
+}
+
+export function migrateSaveStore(parsed) {
+  const store = { schemaVersion: SAVE_SCHEMA_VERSION, activePilot: 'CMDR-ASTRA', profiles: {} };
+  if (!parsed || typeof parsed !== 'object') return store;
+
+  const rawProfiles = (parsed.profiles && typeof parsed.profiles === 'object' && !Array.isArray(parsed.profiles))
+    ? parsed.profiles
+    : {};
+  for (const [k, v] of Object.entries(rawProfiles)) {
+    const cs = sanitizeCallsign(k);
+    store.profiles[cs] = sanitizeProfile(v, cs);
+  }
+  store.activePilot = sanitizeCallsign(parsed.activePilot || Object.keys(store.profiles)[0] || 'CMDR-ASTRA');
+  return store;
+}
+
+export function readStorageStore() {
+  const fallback = { schemaVersion: SAVE_SCHEMA_VERSION, activePilot: 'CMDR-ASTRA', profiles: {} };
   try {
     const ls = globalThis.localStorage;
-    if (!ls) return store;
+    if (!ls) return fallback;
     const rawSave = ls.getItem(CONFIG.storage.saveKey);
     if (rawSave) {
       const parsed = JSON.parse(rawSave);
-      if (parsed && typeof parsed === 'object') {
-        store.profiles = parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {};
-        store.activePilot = sanitizeCallsign(parsed.activePilot || Object.keys(store.profiles)[0] || 'CMDR-ASTRA');
-      }
-    } else {
-      const legacyProfs = ls.getItem(CONFIG.storage.legacyProfilesKey);
-      const legacyActive = ls.getItem(CONFIG.storage.legacyActivePilotKey);
-      if (legacyProfs) store.profiles = JSON.parse(legacyProfs) || {};
-      if (legacyActive) store.activePilot = sanitizeCallsign(legacyActive);
-      else if (Object.keys(store.profiles).length > 0) store.activePilot = Object.keys(store.profiles)[0];
+      return migrateSaveStore(parsed);
     }
-  } catch {}
-  return store;
+    const legacyProfs = ls.getItem(CONFIG.storage.legacyProfilesKey);
+    const legacyActive = ls.getItem(CONFIG.storage.legacyActivePilotKey);
+    if (legacyProfs || legacyActive) {
+      const parsedLegacy = {
+        schemaVersion: 1,
+        activePilot: legacyActive || 'CMDR-ASTRA',
+        profiles: legacyProfs ? JSON.parse(legacyProfs) : {}
+      };
+      return migrateSaveStore(parsedLegacy);
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
 }
 
 // Load unified save object from 'astrolith_save_v1' (migrating legacy keys if present)
@@ -227,6 +411,11 @@ export const STATE = {
     ? { master: 0.8, thrusters: 0.75, sfx: 0.85, ...initProf.volumes }
     : { master: 0.8, thrusters: 0.75, sfx: 0.85 },
   audioEnabled: initProf && typeof initProf.audioEnabled === 'boolean' ? initProf.audioEnabled : true,
+  reducedMotion: Boolean(initProf?.reducedMotion),
+  loreDiscovered: Array.isArray(initProf?.loreDiscovered) ? [...initProf.loreDiscovered] : [],
+  magnetarCycle: computeMagnetarCycleState(0),
+  blackBoxIndex: 0,
+  blackBoxCooldown: 0,
   forgePoints: typeof initProf?.forgePoints === 'number' ? initProf.forgePoints : 0,
   constructedSegments: 0,
   autoQuality: true,
@@ -295,6 +484,15 @@ export const SCRATCH = {
   wpProj: new THREE.Vector3(),
   radarLocal: new THREE.Vector3(),
   navCamLocal: new THREE.Vector3(),
+  euler: new THREE.Euler(),
+  color: new THREE.Color(),
+  frustum: new THREE.Frustum(),
+  projScreenMat: new THREE.Matrix4(),
+  cullSphere: new THREE.Sphere(),
+  orbitVec: new THREE.Vector3(),
+  tangVec: new THREE.Vector3(),
+  cometPos: new THREE.Vector3(),
+  beaconPos: new THREE.Vector3(),
   dummy: new THREE.Object3D()
 };
 
@@ -482,6 +680,11 @@ export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   STATE.marketRates = [1, 1, 1];
   STATE.currentRegion = 'OPEN_SPACE';
   STATE.magnetarShearRatio = 0;
+  STATE.magnetarCycle = computeMagnetarCycleState(0);
+  STATE.reducedMotion = false;
+  STATE.loreDiscovered = [];
+  STATE.blackBoxIndex = 0;
+  STATE.blackBoxCooldown = 0;
   STATE.telemetryTuning = false;
   STATE.tuning = { ...PHYSICS_DEFAULTS };
   STATE.telemetry = { twr: 0, accelMag: 0, capNetRate: 0, magnetarForce: 0 };
@@ -508,6 +711,7 @@ export function persistProfiles() {
   try {
     const cs = sanitizeCallsign(STATE.callsign);
     STATE.callsign = cs;
+    saveStore.schemaVersion = SAVE_SCHEMA_VERSION;
     saveStore.activePilot = cs;
     saveStore.profiles[cs] = {
       callsign: cs,
@@ -524,11 +728,29 @@ export function persistProfiles() {
       contracts: STATE.contracts.map((c) => ({ ...c })),
       volumes: { ...STATE.volumes },
       audioEnabled: STATE.audioEnabled,
+      reducedMotion: Boolean(STATE.reducedMotion),
+      loreDiscovered: [...(STATE.loreDiscovered || [])],
       quality: STATE.quality,
       updatedAt: Date.now()
     };
     const ls = globalThis.localStorage;
-    if (ls) ls.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore));
+    if (!ls) return;
+    try {
+      ls.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore));
+    } catch {
+      // QuotaExceeded recovery: prune oldest non-active profiles and retry once
+      const otherKeys = Object.keys(saveStore.profiles).filter((k) => k !== cs);
+      if (otherKeys.length > 0) {
+        otherKeys.sort((a, b) => (saveStore.profiles[a].updatedAt || 0) - (saveStore.profiles[b].updatedAt || 0));
+        for (const oldKey of otherKeys) {
+          delete saveStore.profiles[oldKey];
+          try {
+            ls.setItem(CONFIG.storage.saveKey, JSON.stringify(saveStore));
+            return;
+          } catch {}
+        }
+      }
+    }
   } catch {}
 }
 
@@ -619,6 +841,8 @@ export function loadPilotProfile(callsignRaw) {
     ? { master: 0.8, thrusters: 0.75, sfx: 0.85, ...prof.volumes }
     : { master: 0.8, thrusters: 0.75, sfx: 0.85 };
   STATE.audioEnabled = typeof prof.audioEnabled === 'boolean' ? prof.audioEnabled : true;
+  STATE.reducedMotion = Boolean(prof.reducedMotion);
+  STATE.loreDiscovered = Array.isArray(prof.loreDiscovered) ? [...prof.loreDiscovered] : [];
   if (prof.quality) STATE.quality = prof.quality;
 
   recomputeProgression(false);
@@ -641,6 +865,7 @@ export function createNewPilotProfile(callsignRaw) {
   STATE.thrusterTrail = 'amber';
   STATE.tourCompleted = false;
   STATE.tourStep = 0;
+  STATE.loreDiscovered = [];
   STATE.contracts = generateContracts(1);
   recomputeProgression(false);
   STATE.hull = STATE.maxHull;

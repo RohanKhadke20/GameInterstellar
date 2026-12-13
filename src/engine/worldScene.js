@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SHADERS } from '../shaders/nebulaShaders.js';
 import {
@@ -11,15 +12,23 @@ import {
   TRAIL_COLORS,
   STATE,
   SCRATCH,
+  SpatialHashGrid,
+  ORION_LORE_FRAGMENTS,
   getCargoTotal,
   getConstructedSegments,
   persistProfiles,
   advanceContract,
   advanceOnboardingStep,
   computeMiningYieldPerSec,
+  computeMagnetarCycleState,
+  computeCometTransitState,
   detectSectorRegion,
   emitStateChange
 } from '../state/gameState.js';
+
+const ARC_SPARK_COLOR = new THREE.Color(0x00f5d4);
+const COMET_SPARK_COLOR = new THREE.Color(0x88f5ff);
+const BEACON_SPARK_COLOR = new THREE.Color(0xfca311);
 
 function createSeededRng(seed) {
   let a = seed >>> 0;
@@ -76,9 +85,11 @@ export function createWorldScene(canvas) {
   const composer = new EffectComposer(renderer);
   const renderPass = new RenderPass(scene, camera);
   const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.40, 0.65, 0.72);
+  const screenPulsePass = new ShaderPass(SHADERS.screenPulseShader);
   const outputPass = new OutputPass();
   composer.addPass(renderPass);
   composer.addPass(bloomPass);
+  composer.addPass(screenPulsePass);
   composer.addPass(outputPass);
 
   scene.add(new THREE.HemisphereLight(0x284d85, 0x050811, 0.8));
@@ -227,6 +238,54 @@ export function createWorldScene(canvas) {
   dustPoints.frustumCulled = false;
   scene.add(dustPoints);
 
+  // Velocity-linked GPU Star-Streak Stretch Lines during Shift boost
+  const STREAK_COUNT = 220;
+  const streakGeo = new THREE.BufferGeometry();
+  {
+    const sPos = new Float32Array(STREAK_COUNT * 2 * 3);
+    const sSeed = new Float32Array(STREAK_COUNT * 2 * 3);
+    const sTip = new Float32Array(STREAK_COUNT * 2);
+    const rngS = createSeededRng(7331);
+    const box = CONFIG.world.dustBoxSize;
+    for (let i = 0; i < STREAK_COUNT; i++) {
+      const px = (rngS() - 0.5) * box;
+      const py = (rngS() - 0.5) * box;
+      const pz = (rngS() - 0.5) * box;
+      const s0 = rngS(), s1 = rngS() * Math.PI * 2, s2 = rngS();
+      for (let v = 0; v < 2; v++) {
+        const idx = i * 2 + v;
+        sPos[idx * 3 + 0] = px;
+        sPos[idx * 3 + 1] = py;
+        sPos[idx * 3 + 2] = pz;
+        sSeed[idx * 3 + 0] = s0;
+        sSeed[idx * 3 + 1] = s1;
+        sSeed[idx * 3 + 2] = s2;
+        sTip[idx] = v;
+      }
+    }
+    streakGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+    streakGeo.setAttribute('aSeed', new THREE.BufferAttribute(sSeed, 3));
+    streakGeo.setAttribute('aTip', new THREE.BufferAttribute(sTip, 1));
+  }
+  const streakMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uCamPos: { value: new THREE.Vector3() },
+      uBoxSize: { value: CONFIG.world.dustBoxSize },
+      uBoostDir: { value: new THREE.Vector3(0, 0, -1) },
+      uBoostIntensity: { value: 0 },
+      uWarpOffset: { value: 0 }
+    },
+    vertexShader: SHADERS.starStreakVertex,
+    fragmentShader: SHADERS.starStreakFragment
+  });
+  const starStreakLines = new THREE.LineSegments(streakGeo, streakMat);
+  starStreakLines.frustumCulled = false;
+  scene.add(starStreakLines);
+
   // Central Star-Forge Orbital Ring (12 Constructible Segments)
   const starForgeGroup = new THREE.Group();
   starForgeGroup.position.copy(CONFIG.world.starForgePos);
@@ -235,9 +294,11 @@ export function createWorldScene(canvas) {
   starForgeGroup.updateMatrixWorld(true);
   const starForgeInvMatrix = new THREE.Matrix4().copy(starForgeGroup.matrixWorld).invert();
   const forgeSegments = [];
+  const forgeEnergyArcs = [];
   const forgeStrutColliders = [];
   let forgeCore = null;
   let forgeLight = null;
+  let forgeArcLight = null;
   {
     const scaffoldMat = new THREE.MeshBasicMaterial({ color: 0x3b5998, wireframe: true, transparent: true, opacity: 0.38 });
     const armorMat = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.38, metalness: 0.84, flatShading: true });
@@ -248,6 +309,7 @@ export function createWorldScene(canvas) {
     const arcGeo = new THREE.BoxGeometry(17.5, 4.8, 7.2);
     const pylonGeo = new THREE.BoxGeometry(2.6, 10.5, 3.4);
     const conduitGeo = new THREE.BoxGeometry(16.8, 1.2, 8.2);
+    const bridgeGeo = new THREE.CylinderGeometry(0.42, 0.42, (Math.PI * 2 * rad) / segs * 0.62, 8);
     const conduitGlowMat = new THREE.MeshStandardMaterial({ color: 0xfca311, emissive: 0xfca311, emissiveIntensity: 2.2 });
 
     for (let i = 0; i < segs; i++) {
@@ -267,7 +329,22 @@ export function createWorldScene(canvas) {
       solidGroup.add(new THREE.Mesh(conduitGeo, conduitGlowMat));
       holder.add(solidGroup);
 
+      // Pulsing golden-amber (#FCA311) plasma conduit arc bridging adjacent locked segments
+      const nextTheta = ((i + 0.5) / segs) * Math.PI * 2;
+      const arcMatBridge = new THREE.MeshBasicMaterial({
+        color: 0xfca311,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending
+      });
+      const arcBridge = new THREE.Mesh(bridgeGeo, arcMatBridge);
+      arcBridge.position.set(Math.cos(nextTheta) * rad, Math.sin(nextTheta) * rad, 0);
+      arcBridge.rotation.z = nextTheta;
+      arcBridge.visible = false;
+      starForgeGroup.add(arcBridge);
+
       forgeSegments.push({ scaffold, solidGroup, built: false });
+      forgeEnergyArcs.push({ mesh: arcBridge, mat: arcMatBridge, basePhase: i * 0.52 });
       forgeStrutColliders.push({
         cx: holder.position.x,
         cy: holder.position.y,
@@ -289,7 +366,9 @@ export function createWorldScene(canvas) {
     );
     starForgeGroup.add(forgeCore);
     forgeLight = new THREE.PointLight(0xfca311, 180, 180, 1.4);
-    starForgeGroup.add(forgeLight);
+    forgeArcLight = new THREE.PointLight(0xfca311, 0, 120, 1.4);
+    forgeArcLight.position.set(0, 0, 12);
+    starForgeGroup.add(forgeLight, forgeArcLight);
   }
 
   // Region 2: Crystalline Kelp Nebula Tendrils
@@ -351,27 +430,69 @@ export function createWorldScene(canvas) {
     arcGeo.attributes.position.needsUpdate = true;
     arcFlashTimer = 0.35;
     arcMat.opacity = 1.0;
-    spawnSparks(targetWorld, new THREE.Color(0x00f5d4), 14);
+    spawnSparks(targetWorld, ARC_SPARK_COLOR, 14);
   }
+
+  // Dynamic Sector Anomalies: Rogue Cryo-Comet & Derelict Black-Box Signal Flare
+  const cometCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-110, 52, -30),
+    new THREE.Vector3(35, 34, -105),
+    new THREE.Vector3(175, 24, -185),
+    new THREE.Vector3(295, 12, -265)
+  ]);
+  const cryoCometGroup = new THREE.Group();
+  cryoCometGroup.visible = false;
+  {
+    const cometCore = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(3.2, 1),
+      new THREE.MeshStandardMaterial({ color: 0xe5e5e5, emissive: 0x00f5d4, emissiveIntensity: 2.2, flatShading: true })
+    );
+    const cometTail = new THREE.Mesh(
+      new THREE.ConeGeometry(4.2, 26, 10, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x00f5d4, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+    );
+    cometTail.rotation.x = Math.PI * 0.5;
+    cometTail.position.z = 14;
+    const cometLight = new THREE.PointLight(0x00f5d4, 90, 120, 1.4);
+    cryoCometGroup.add(cometCore, cometTail, cometLight);
+  }
+  scene.add(cryoCometGroup);
+  let cometShedTimer = 0;
+
+  const blackBoxLocations = [
+    new THREE.Vector3(-24, 10, -210),
+    new THREE.Vector3(-56, 20, -320),
+    new THREE.Vector3(-84, 30, -415)
+  ];
+  const blackBoxBeaconGroup = new THREE.Group();
+  const blackBoxMat = new THREE.MeshBasicMaterial({ color: 0xfca311, wireframe: true, transparent: true, opacity: 0.9 });
+  {
+    const boxMesh = new THREE.Mesh(new THREE.OctahedronGeometry(2.1, 0), blackBoxMat);
+    const ringMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(4.2, 0.22, 6, 24),
+      new THREE.MeshBasicMaterial({ color: 0x00f5d4, transparent: true, opacity: 0.7 })
+    );
+    blackBoxBeaconGroup.add(boxMesh, ringMesh);
+  }
+  blackBoxBeaconGroup.position.copy(blackBoxLocations[0]);
+  scene.add(blackBoxBeaconGroup);
 
   // Region 4: Abyssal Magnetar Trench Core & Accretion Rings
   const magnetarGroup = new THREE.Group();
   magnetarGroup.position.copy(CONFIG.world.magnetarPos);
   scene.add(magnetarGroup);
+  let magRing1Mat = null;
+  let magRing2Mat = null;
   {
     const magCore = new THREE.Mesh(
       new THREE.SphereGeometry(7.5, 20, 16),
       new THREE.MeshBasicMaterial({ color: 0x00f5d4 })
     );
-    const magRing1 = new THREE.Mesh(
-      new THREE.TorusGeometry(24, 1.35, 8, 48),
-      new THREE.MeshStandardMaterial({ color: 0x14213d, emissive: 0xfca311, emissiveIntensity: 2.1 })
-    );
+    magRing1Mat = new THREE.MeshStandardMaterial({ color: 0x14213d, emissive: 0xfca311, emissiveIntensity: 2.1 });
+    const magRing1 = new THREE.Mesh(new THREE.TorusGeometry(24, 1.35, 8, 48), magRing1Mat);
     magRing1.rotation.x = Math.PI * 0.38;
-    const magRing2 = new THREE.Mesh(
-      new THREE.TorusGeometry(34, 0.85, 8, 48),
-      new THREE.MeshBasicMaterial({ color: 0xff2a54, wireframe: true, transparent: true, opacity: 0.6 })
-    );
+    magRing2Mat = new THREE.MeshBasicMaterial({ color: 0xff2a54, wireframe: true, transparent: true, opacity: 0.6 });
+    const magRing2 = new THREE.Mesh(new THREE.TorusGeometry(34, 0.85, 8, 48), magRing2Mat);
     magRing2.rotation.y = Math.PI * 0.3;
     const magLight = new THREE.PointLight(0x00f5d4, 240, 260, 1.3);
     magnetarGroup.add(magCore, magRing1, magRing2, magLight);
@@ -383,8 +504,14 @@ export function createWorldScene(canvas) {
       forgeSegments[i].built = isBuilt;
       forgeSegments[i].solidGroup.visible = isBuilt;
       forgeSegments[i].scaffold.visible = !isBuilt;
+
+      const nextBuilt = ((i + 1) % forgeSegments.length) < builtCount;
+      if (forgeEnergyArcs[i]) {
+        forgeEnergyArcs[i].mesh.visible = isBuilt && (nextBuilt || builtCount === 1);
+      }
     }
     if (forgeLight) forgeLight.intensity = 160 + builtCount * 42;
+    if (forgeArcLight) forgeArcLight.intensity = builtCount * 18;
   }
 
   // Hollow Derelict Megaship Rib-Cage (TITAN-IX) + Stark #000000 Silhouette Mode
@@ -615,6 +742,10 @@ export function createWorldScene(canvas) {
   const asteroidMeshes = [];
   const asteroids = [];
   const heroAsteroids = [];
+  const asteroidSpatialGrid = new SpatialHashGrid(120);
+  const localQueryBuffer = [];
+  const rayQueryBuffer = [];
+  const sonarQueryBuffer = [];
   {
     const rng = createSeededRng(5510);
     const localCheck = new THREE.Vector3();
@@ -682,6 +813,7 @@ export function createWorldScene(canvas) {
           respawnTimer: 0
         };
         asteroids.push(rec);
+        asteroidSpatialGrid.insert(rec, rec.position);
         if (isHero) heroAsteroids.push(rec);
 
         instAttr[i * 4 + 0] = rec.seed;
@@ -1323,7 +1455,7 @@ export function createWorldScene(canvas) {
     emitStateChange('toast', { message: STATE.floodLightOn ? 'FLOODLIGHTS: ON' : 'FLOODLIGHTS: OFF' });
   }
 
-  function triggerSonarWave() {
+  function triggerSonarWave(onBlackBoxScanned = null) {
     if (STATE.sonarCooldown > 0) return null;
     STATE.sonarRadius = 0;
     STATE.sonarCooldown = 3.2;
@@ -1334,9 +1466,28 @@ export function createWorldScene(canvas) {
     advanceOnboardingStep(2);
     advanceContract('sonar', 1);
 
+    // Check Derelict Black-Box Signal Flare within 80m
+    if (STATE.blackBoxCooldown <= 0) {
+      const bPos = blackBoxLocations[STATE.blackBoxIndex % blackBoxLocations.length];
+      if (shipGroup.position.distanceTo(bPos) <= 80) {
+        const fragIdx = STATE.blackBoxIndex % ORION_LORE_FRAGMENTS.length;
+        STATE.credits += 220;
+        if (!STATE.loreDiscovered.includes(fragIdx)) STATE.loreDiscovered.push(fragIdx);
+        STATE.blackBoxIndex = (STATE.blackBoxIndex + 1) % blackBoxLocations.length;
+        STATE.blackBoxCooldown = 18;
+        blackBoxBeaconGroup.position.copy(blackBoxLocations[STATE.blackBoxIndex]);
+        spawnSparks(bPos, BEACON_SPARK_COLOR, 28);
+        persistProfiles();
+        emitStateChange('hudUpdate');
+        emitStateChange('toast', { message: `BLACK-BOX DECRYPTED (+220 CR): ${ORION_LORE_FRAGMENTS[fragIdx]}` });
+        if (onBlackBoxScanned) onBlackBoxScanned();
+      }
+    }
+
+    asteroidSpatialGrid.queryRadius(shipGroup.position, STATE.scannerRange, sonarQueryBuffer);
     const list = [];
-    for (let i = 0; i < asteroids.length; i++) {
-      const a = asteroids[i];
+    for (let i = 0; i < sonarQueryBuffer.length; i++) {
+      const a = sonarQueryBuffer[i];
       if (a.respawnTimer > 0 || a.ore <= 0) continue;
       const d = shipGroup.position.distanceTo(a.position);
       if (d <= STATE.scannerRange) list.push({ name: MINERAL_TYPES[a.mineralType].name, d });
@@ -1344,6 +1495,11 @@ export function createWorldScene(canvas) {
     list.sort((a, b) => a.d - b.d);
     return list;
   }
+
+  let oreComboTimer = 0;
+  let oreComboStep = 0;
+  let boostStreakFactor = 0;
+  let streakWarpAccum = 0;
 
   function updateEnvironment(dt, elapsed) {
     skyMat.uniforms.uTime.value = elapsed;
@@ -1355,12 +1511,61 @@ export function createWorldScene(canvas) {
     godRayMat.uniforms.uTime.value = elapsed;
     dustMat.uniforms.uTime.value = elapsed;
     dustMat.uniforms.uCamPos.value.copy(shipGroup.position);
+    streakMat.uniforms.uTime.value = elapsed;
+    streakMat.uniforms.uCamPos.value.copy(shipGroup.position);
     if (forgeCore) {
       forgeCore.rotation.y = elapsed * 0.7;
       forgeCore.rotation.x = elapsed * 0.35;
     }
-    magnetarGroup.rotation.y = elapsed * 0.9;
+
+    // Dynamic Star-Forge plasma conduit arcs
+    for (let i = 0; i < forgeEnergyArcs.length; i++) {
+      const arc = forgeEnergyArcs[i];
+      if (arc.mesh.visible) {
+        arc.mat.opacity = 0.52 + 0.42 * Math.sin(elapsed * 4.5 + arc.basePhase);
+      }
+    }
+
+    // Dynamic Sector Anomaly 1: Magnetar Surge Window (45s cyclic calm/surge)
+    const magCycle = computeMagnetarCycleState(elapsed);
+    STATE.magnetarCycle = magCycle;
+    magnetarGroup.rotation.y = elapsed * (magCycle.phase === 'SURGE' ? 1.85 : 0.72);
     magnetarGroup.rotation.z = elapsed * 0.35;
+    if (magRing1Mat && magRing2Mat) {
+      magRing1Mat.emissive.setHex(magCycle.phase === 'SURGE' ? 0xff2a54 : 0xfca311);
+      magRing1Mat.emissiveIntensity = magCycle.phase === 'SURGE' ? 3.2 : 1.6;
+      magRing2Mat.color.setHex(magCycle.phase === 'SURGE' ? 0xff2a54 : 0x00f5d4);
+      magRing2Mat.opacity = magCycle.phase === 'SURGE' ? 0.92 : 0.45;
+    }
+
+    // Dynamic Sector Anomaly 2: Derelict Black-Box Signal Flare
+    if (STATE.blackBoxCooldown > 0) STATE.blackBoxCooldown = Math.max(0, STATE.blackBoxCooldown - dt);
+    blackBoxBeaconGroup.visible = STATE.blackBoxCooldown <= 0;
+    if (blackBoxBeaconGroup.visible) {
+      blackBoxBeaconGroup.rotation.y = elapsed * 1.4;
+      blackBoxBeaconGroup.rotation.x = elapsed * 0.8;
+      blackBoxMat.opacity = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(elapsed * 6.0));
+    }
+
+    // Dynamic Sector Anomaly 3: Rogue Cryo-Comet Transit across Region 1/2
+    const cometState = computeCometTransitState(elapsed);
+    cryoCometGroup.visible = cometState.active;
+    if (cometState.active) {
+      cometCurve.getPoint(cometState.progress, SCRATCH.cometPos);
+      cometCurve.getTangent(cometState.progress, SCRATCH.tangVec);
+      cryoCometGroup.position.copy(SCRATCH.cometPos);
+      SCRATCH.menuLookMat.lookAt(SCRATCH.zeroVec, SCRATCH.tangVec, SCRATCH.axisY);
+      cryoCometGroup.quaternion.setFromRotationMatrix(SCRATCH.menuLookMat);
+      if (STATE.playing && cometState.shedding) {
+        cometShedTimer -= dt;
+        if (cometShedTimer <= 0) {
+          cometShedTimer = 1.65;
+          spawnSparks(SCRATCH.cometPos, COMET_SPARK_COLOR, 10);
+          spawnOreChunk(SCRATCH.cometPos, Math.random() < 0.65 ? 1 : 0);
+        }
+      }
+    }
+
     if (arcFlashTimer > 0) {
       arcFlashTimer = Math.max(0, arcFlashTimer - dt);
       arcMat.opacity = arcFlashTimer / 0.35;
@@ -1379,6 +1584,15 @@ export function createWorldScene(canvas) {
       dustMat.uniforms.uEmergencyPulse.value = currentEmergencyPulse;
       emergencyLight.intensity = currentEmergencyPulse * 260;
     }
+
+    // Screen-space chromatic / vignette distortion pulse
+    const motionScale = STATE.reducedMotion ? 0.0 : 1.0;
+    screenPulsePass.uniforms.uTime.value = elapsed;
+    screenPulsePass.uniforms.uImpactFlash.value = STATE.damageFlash * motionScale;
+    screenPulsePass.uniforms.uThermalPulse.value = (STATE.heat > 85 ? Math.min(1, (STATE.heat - 85) / 15) : 0) * motionScale;
+    screenPulsePass.uniforms.uMagnetarPulse.value = STATE.magnetarShearRatio * motionScale;
+    screenPulsePass.uniforms.uChromatic.value = Math.min(1, (STATE.damageFlash * 0.8 + STATE.magnetarShearRatio * 0.45) * motionScale);
+
     silhouetteSetpieceGroup.position.y = 16.2 + Math.sin(elapsed * 0.75) * 0.55;
     silhouetteSetpieceGroup.rotation.z = Math.sin(elapsed * 0.45) * 0.08;
     silhouetteSetpieceGroup.rotation.y = Math.cos(elapsed * 0.32) * 0.12;
@@ -1388,10 +1602,17 @@ export function createWorldScene(canvas) {
     SCRATCH.fwd.set(0, 0, -1).applyQuaternion(shipGroup.quaternion);
     asteroidShaderMat.uniforms.uShipDir.value.copy(SCRATCH.fwd);
 
+    // Frustum culling + distance-based LOD matrix updates for instanced asteroids
+    camera.updateMatrixWorld();
+    SCRATCH.projScreenMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    SCRATCH.frustum.setFromMatrix(SCRATCH.projScreenMat);
+    const lodDistSq = 280 * 280;
+
     for (let v = 0; v < VARIANTS; v++) {
       const mesh = asteroidMeshes[v];
       const attr = mesh.geometry.attributes.aMineralData;
-      let dirty = false;
+      let dirtyAttr = false;
+      let dirtyMat = false;
       for (let i = 0; i < PER_VARIANT; i++) {
         const a = asteroids[v * PER_VARIANT + i];
         if (a.respawnTimer > 0) {
@@ -1399,36 +1620,49 @@ export function createWorldScene(canvas) {
           if (a.respawnTimer <= 0) {
             a.ore = a.maxOre;
             attr.array[i * 4 + 2] = 1.0;
-            dirty = true;
+            dirtyAttr = true;
+            dirtyMat = true;
             SCRATCH.scaleVec.setScalar(a.scale);
             SCRATCH.mat4.compose(a.position, a.quaternion, SCRATCH.scaleVec);
             mesh.setMatrixAt(i, SCRATCH.mat4);
           }
           continue;
         }
+        if (a.hitFlash > 0) {
+          a.hitFlash = Math.max(0, a.hitFlash - dt * 3.5);
+          attr.array[i * 4 + 3] = a.hitFlash;
+          dirtyAttr = true;
+        }
+        const distSq = a.position.distanceToSquared(shipGroup.position);
+        if (distSq > lodDistSq) continue;
+        SCRATCH.cullSphere.set(a.position, a.radius * 1.15);
+        if (!SCRATCH.frustum.intersectsSphere(SCRATCH.cullSphere)) continue;
+
         SCRATCH.rotQuat.setFromAxisAngle(a.rotAxis, a.rotSpeed * dt);
         a.quaternion.premultiply(SCRATCH.rotQuat).normalize();
         SCRATCH.scaleVec.setScalar(a.scale);
         SCRATCH.mat4.compose(a.position, a.quaternion, SCRATCH.scaleVec);
         mesh.setMatrixAt(i, SCRATCH.mat4);
-        if (a.hitFlash > 0) {
-          a.hitFlash = Math.max(0, a.hitFlash - dt * 3.5);
-          attr.array[i * 4 + 3] = a.hitFlash;
-          dirty = true;
-        }
+        dirtyMat = true;
       }
-      mesh.instanceMatrix.needsUpdate = true;
-      if (dirty) attr.needsUpdate = true;
+      if (dirtyMat) mesh.instanceMatrix.needsUpdate = true;
+      if (dirtyAttr) attr.needsUpdate = true;
     }
   }
 
   function updateCombatAndHarvest(dt, { isBoosting, wantsMining, onOreCollected }) {
     SCRATCH.rayOrigin.copy(shipGroup.position);
     SCRATCH.rayDir.copy(SCRATCH.fwd);
+    const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
+    const maxBeamRange = 65 + 10 * STATE.upgrades.laser + 55;
     let bestDist = 260;
     let bestAst = null;
-    for (let i = 0; i < asteroids.length; i++) {
-      const a = asteroids[i];
+
+    // Spatial hash query along mining ray midpoint instead of scanning all 420 asteroids
+    SCRATCH.hitPoint.copy(SCRATCH.rayOrigin).addScaledVector(SCRATCH.rayDir, maxBeamRange * 0.55);
+    asteroidSpatialGrid.queryRadius(SCRATCH.hitPoint, maxBeamRange * 0.72 + 28, rayQueryBuffer);
+    for (let i = 0; i < rayQueryBuffer.length; i++) {
+      const a = rayQueryBuffer[i];
       if (a.respawnTimer > 0) continue;
       SCRATCH.toCenter.subVectors(a.position, SCRATCH.rayOrigin);
       const proj = SCRATCH.toCenter.dot(SCRATCH.rayDir);
@@ -1443,8 +1677,6 @@ export function createWorldScene(canvas) {
       }
     }
 
-    const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
-    const maxBeamRange = 65 + 10 * STATE.upgrades.laser + 55;
     let extracting = false;
     if (wantsMining && !STATE.thermalLockout) {
       STATE.energy = Math.max(0, STATE.energy - 13 * dt);
@@ -1458,7 +1690,10 @@ export function createWorldScene(canvas) {
         beam.visible = true;
       }
       if (bestAst && bestDist <= maxBeamRange && bestAst.ore > 0) {
-        const yieldRate = computeMiningYieldPerSec(20, cls.laserMult, STATE.upgrades.laser, bestDist);
+        const aetherBonus = (bestAst.mineralType === 2 && STATE.currentRegion === 'MAGNETAR_TRENCH')
+          ? (STATE.magnetarCycle?.aetherYieldMult ?? 1.0)
+          : 1.0;
+        const yieldRate = computeMiningYieldPerSec(20, cls.laserMult, STATE.upgrades.laser, bestDist) * aetherBonus;
         if (yieldRate > 0) {
           extracting = true;
           STATE.shake = Math.max(STATE.shake, 0.055);
@@ -1505,8 +1740,12 @@ export function createWorldScene(canvas) {
     }
     if (sparksDirty) sparkGeo.attributes.position.needsUpdate = true;
 
-    // Tractor-beam ore chunks update
-    const magnetRange = 34 + (STATE.scannerLevel - 1) * 10;
+    // Curved Tractor-Beam Loot Magnetism (45m base) + pitch-escalating combo timer
+    if (oreComboTimer > 0) {
+      oreComboTimer -= dt;
+      if (oreComboTimer <= 0) oreComboStep = 0;
+    }
+    const magnetRange = 45 + (STATE.scannerLevel - 1) * 10;
     const holdFull = getCargoTotal() >= STATE.cargoCapacity;
     let oreDirty = false;
     let lineVerts = 0;
@@ -1520,7 +1759,16 @@ export function createWorldScene(canvas) {
       const dist = SCRATCH.toCenter.length();
       if (!holdFull && dist < magnetRange) {
         SCRATCH.toCenter.divideScalar(Math.max(dist, 0.01));
-        o.vel.addScaledVector(SCRATCH.toCenter, 38 * dt * 2.5);
+        o.vel.addScaledVector(SCRATCH.toCenter, 44 * dt * 2.4);
+        // Curved tangential magnetic trajectory
+        if (dist > 6.0) {
+          SCRATCH.tangVec.crossVectors(SCRATCH.toCenter, SCRATCH.up);
+          if (SCRATCH.tangVec.lengthSq() > 0.0001) {
+            SCRATCH.tangVec.normalize();
+            const swirlFactor = Math.min(1, (dist - 6.0) / magnetRange);
+            o.vel.addScaledVector(SCRATCH.tangVec, 22 * swirlFactor * dt);
+          }
+        }
         tractorLinePos[lineVerts * 3 + 0] = SCRATCH.tractorOrigin.x;
         tractorLinePos[lineVerts * 3 + 1] = SCRATCH.tractorOrigin.y;
         tractorLinePos[lineVerts * 3 + 2] = SCRATCH.tractorOrigin.z;
@@ -1534,7 +1782,10 @@ export function createWorldScene(canvas) {
       if (!holdFull && dist < 4.4) {
         o.active = false;
         STATE.cargo[o.type]++;
-        if (onOreCollected) onOreCollected(o.type);
+        STATE.currentMass = (SHIP_CLASSES[STATE.shipClass]?.hullMass || 10) + getCargoTotal() * 0.25;
+        if (onOreCollected) onOreCollected(o.type, oreComboStep);
+        oreComboStep = Math.min(8, oreComboStep + 1);
+        oreComboTimer = 2.0;
         emitStateChange('hudUpdate');
         persistProfiles();
         advanceOnboardingStep(3);
@@ -1561,6 +1812,16 @@ export function createWorldScene(canvas) {
     if (oreDirty) oreInstanced.instanceMatrix.needsUpdate = true;
     tractorLineGeo.setDrawRange(0, lineVerts);
     tractorLineGeo.attributes.position.needsUpdate = true;
+
+    // Velocity-linked GPU star-streak stretch lines during Shift boost
+    const targetStreak = isBoosting ? 1.0 : 0.0;
+    boostStreakFactor += (targetStreak - boostStreakFactor) * Math.min(1, dt * 7.5);
+    streakMat.uniforms.uBoostIntensity.value = boostStreakFactor;
+    if (boostStreakFactor > 0.01) {
+      streakMat.uniforms.uBoostDir.value.copy(SCRATCH.fwd);
+      streakWarpAccum += dt * (45 + boostStreakFactor * 85);
+      streakMat.uniforms.uWarpOffset.value = streakWarpAccum;
+    }
 
     // Thruster exhaust trails
     if (STATE.playing && SCRATCH.thrust.lengthSq() > 0.001) {
@@ -1605,7 +1866,8 @@ export function createWorldScene(canvas) {
   }
 
   function render() {
-    if (bloomPass.enabled) composer.render();
+    const pulseActive = !STATE.reducedMotion && (STATE.damageFlash > 0.01 || STATE.heat > 85 || STATE.magnetarShearRatio > 0.01);
+    if (bloomPass.enabled || pulseActive) composer.render();
     else renderer.render(scene, camera);
   }
 
@@ -1646,6 +1908,8 @@ export function createWorldScene(canvas) {
     starForgeInvMatrix,
     forgeStrutColliders,
     forgeSegments,
+    queryLocalAsteroids: (pos, radius, outList) => asteroidSpatialGrid.queryRadius(pos, radius, outList),
+    queryNeighborAsteroids: (pos, outList) => asteroidSpatialGrid.query3x3x3(pos, outList),
     triggerArcDischargeVisual,
     applyQualityPreset,
     evaluateAutoAdaptiveScaler,

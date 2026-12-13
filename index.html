@@ -1019,6 +1019,28 @@
       .hud-panel { padding: 7px 9px; }
       .radar-disc-wrap { width: clamp(92px, 24vw, 124px); height: clamp(92px, 24vw, 124px); }
     }
+
+    @media (max-width: 440px) {
+      #hud { padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+      .hud-panel { width: min(176px, 47vw); padding: 6px 7px; }
+      .panel-title { font-size: 8.5px; letter-spacing: 0.08em; }
+      .stat-row, .ore-row { font-size: 9.5px; }
+      .stat-label { font-size: 8.5px; }
+      .bottom-left-col { width: min(186px, 50vw); }
+      .bottom-right-col { width: min(162px, 45vw); }
+      .modal-card { padding: 14px 12px; width: 96vw; }
+      .dock-rail-inner { padding: 12px 13px 14px; }
+      .slider-row { grid-template-columns: 82px 1fr 38px; gap: 6px; font-size: 10px; }
+      .tab-btn { padding: 5px 8px; font-size: 9px; }
+    }
+
+    @media (min-width: 2200px) {
+      #hud { max-width: 2680px; margin: 0 auto; }
+      .hud-panel { width: 320px; }
+      .bottom-left-col { width: 340px; }
+      .bottom-right-col { width: 290px; }
+      #overlay-menu { grid-template-columns: 470px 1fr; padding-left: 36px; padding-right: 36px; }
+    }
   </style>
 </head>
 <body>
@@ -1463,6 +1485,10 @@
           <button class="seg-btn active" data-q="high">HIGH</button>
         </div>
       </div>
+      <div class="drydock-section" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <span style="font-size:10px; font-weight:700; letter-spacing:0.1em; color:var(--amber);">ACCESSIBILITY // CAMERA SHAKE</span>
+        <button class="seg-btn" id="btn-pause-reduced-motion" style="border:1px solid rgba(252,163,17,0.45); border-radius:3px;">REDUCED MOTION: OFF</button>
+      </div>
       <div class="menu-actions">
         <button id="btn-pause-resume" class="btn-primary">RESUME [ESC]</button>
         <button id="btn-pause-controls" class="btn-secondary">CONTROLS</button>
@@ -1488,6 +1514,7 @@
         <div><span class="key-badge">Z</span> Flight Assist (FA-ON / FA-OFF)</div>
         <div><span class="key-badge">X</span> Hull Repair Kit</div>
         <div><span class="key-badge">L / M / ESC</span> Lights / Mute / Pause</div>
+        <div><span class="key-badge">1-5 / F3</span> Shop Tabs / Telemetry</div>
       </div>
       <button id="btn-close-controls" class="btn-primary">BACK</button>
     </div>

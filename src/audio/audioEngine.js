@@ -277,12 +277,13 @@ export class ProceduralAudioEngine {
     this.cleanupTimers.add(tid);
   }
 
-  // 4. Crystalline ascending chime when ore enters cargo
-  playCrystalPickup(mineralType = 0) {
+  // 4. Crystalline ascending chime when ore enters cargo (pitch-escalating combo harmonic)
+  playCrystalPickup(mineralType = 0, comboStep = 0) {
     if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
     const now = this.ctx.currentTime;
     const bases = [523.25, 587.33, 659.25];
-    const b = bases[mineralType] || 523.25;
+    const pitchEscalation = Math.pow(1.059463, Math.max(0, Math.min(8, comboStep)));
+    const b = (bases[mineralType] || 523.25) * pitchEscalation;
     [b, b * 1.25, b * 1.5, b * 2.0].forEach((freq, idx) => {
       const t = now + idx * 0.045;
       const osc = this.ctx.createOscillator();
@@ -296,6 +297,26 @@ export class ProceduralAudioEngine {
       gain.connect(this.sfxBus);
       osc.start(t);
       osc.stop(t + 0.26);
+    });
+  }
+
+  // Derelict Black-Box Signal Flare decryption harmonic
+  playBeaconDecrypt() {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [440, 554.37, 659.25, 880, 1108.73].forEach((freq, idx) => {
+      const t = now + idx * 0.06;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.36);
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(t);
+      osc.stop(t + 0.38);
     });
   }
 

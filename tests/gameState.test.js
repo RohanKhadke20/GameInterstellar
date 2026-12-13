@@ -30,7 +30,15 @@ import {
   computeMiningYieldPerSec,
   computeMagnetarShearForce,
   computeMagnetarHullDrain,
-  computeMarketRates
+  computeMarketRates,
+  SAVE_SCHEMA_VERSION,
+  coordToCellIndex,
+  hashCellCoords,
+  SpatialHashGrid,
+  migrateSaveStore,
+  readStorageStore,
+  computeMagnetarCycleState,
+  computeCometTransitState
 } from '../src/state/gameState.js';
 
 function createLocalStorageMock() {
@@ -412,6 +420,96 @@ describe('Astrolith gameState core logic', () => {
           expect(r).toBeLessThanOrEqual(1.1);
         }
       }
+    });
+  });
+
+  describe('Spatial Hash Grid, Schema Migration & Dynamic Sector Events', () => {
+    it('hashes 3D coordinates into 120m spatial grid cells and queries 3x3x3 neighbor buckets in O(1)', () => {
+      expect(coordToCellIndex(0, 120)).toBe(0);
+      expect(coordToCellIndex(119.9, 120)).toBe(0);
+      expect(coordToCellIndex(120, 120)).toBe(1);
+      expect(coordToCellIndex(-1, 120)).toBe(-1);
+      expect(hashCellCoords(1, -2, 3)).toBe('1|-2|3');
+
+      const grid = new SpatialHashGrid(120);
+      const nearItem = { id: 'near', pos: { x: 10, y: 15, z: -20 } };
+      const adjItem = { id: 'adj', pos: { x: 135, y: 5, z: 15 } };
+      const farItem = { id: 'far', pos: { x: 600, y: 0, z: -480 } };
+
+      grid.insert(nearItem, nearItem.pos);
+      grid.insert(adjItem, adjItem.pos);
+      grid.insert(farItem, farItem.pos);
+
+      const out = [];
+      grid.query3x3x3({ x: 5, y: 5, z: 5 }, out);
+      expect(out).toContain(nearItem);
+      expect(out).toContain(adjItem);
+      expect(out).not.toContain(farItem);
+
+      grid.queryRadius({ x: 600, y: 0, z: -480 }, 60, out);
+      expect(out).toEqual([farItem]);
+    });
+
+    it('migrates legacy/partial saves cleanly and falls back safely on corrupted localStorage JSON', () => {
+      const migrated = migrateSaveStore({
+        activePilot: 'cmdr!@#',
+        profiles: {
+          'ace_01': {
+            shipClass: 'invalid_class',
+            credits: -50,
+            cargo: ['bad', 4, -2],
+            upgrades: { thrust: 99, laser: 0, cargo: 3 },
+            reducedMotion: 1
+          }
+        }
+      });
+
+      expect(migrated.schemaVersion).toBe(SAVE_SCHEMA_VERSION);
+      expect(migrated.activePilot).toBe('CMDR');
+      const p = migrated.profiles.ACE_01;
+      expect(p.shipClass).toBe('vanguard');
+      expect(p.credits).toBe(0);
+      expect(p.cargo).toEqual([0, 4, 0]);
+      expect(p.upgrades.thrust).toBe(5);
+      expect(p.upgrades.laser).toBe(1);
+      expect(p.upgrades.cargo).toBe(3);
+      expect(p.reducedMotion).toBe(true);
+
+      // Corrupted JSON in localStorage falls back cleanly without throwing
+      globalThis.localStorage.setItem(CONFIG.storage.saveKey, '{broken-json');
+      const safeFallback = readStorageStore();
+      expect(safeFallback.schemaVersion).toBe(SAVE_SCHEMA_VERSION);
+      expect(safeFallback.activePilot).toBe('CMDR-ASTRA');
+      expect(safeFallback.profiles).toEqual({});
+    });
+
+    it('computes cyclic 45s Magnetar calm/surge multipliers and 55s Cryo-Comet transit schedule', () => {
+      // 0..25s => CALM (0.25x shear, 2.0x Aether yield)
+      const calm = computeMagnetarCycleState(10);
+      expect(calm.phase).toBe('CALM');
+      expect(calm.shearMult).toBe(0.25);
+      expect(calm.aetherYieldMult).toBe(2.0);
+      expect(calm.remainingSec).toBe(15);
+
+      // 25..45s => SURGE (1.65x shear, 1.0x Aether yield)
+      const surge = computeMagnetarCycleState(30);
+      expect(surge.phase).toBe('SURGE');
+      expect(surge.shearMult).toBe(1.65);
+      expect(surge.aetherYieldMult).toBe(1.0);
+      expect(surge.remainingSec).toBe(15);
+
+      // Wraps cleanly at 45s
+      expect(computeMagnetarCycleState(45).phase).toBe('CALM');
+
+      // Cryo-Comet active 0..22s, inactive 22..55s
+      const activeComet = computeCometTransitState(11);
+      expect(activeComet.active).toBe(true);
+      expect(activeComet.progress).toBeCloseTo(0.5, 4);
+      expect(activeComet.shedding).toBe(true);
+
+      const inactiveComet = computeCometTransitState(35);
+      expect(inactiveComet.active).toBe(false);
+      expect(inactiveComet.shedding).toBe(false);
     });
   });
 });
