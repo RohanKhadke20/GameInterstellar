@@ -839,6 +839,54 @@ export function createWorldScene(canvas) {
   scene.add(shipGroup);
   shipGroup.add(camera);
 
+  // Translucent Hexagonal / Fresnel Energy Shield-Impact Flash Bubble
+  const shieldBubbleGeo = new THREE.IcosahedronGeometry(3.2, 2);
+  const shieldBubbleMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uFlash: { value: 0 },
+      uColorA: { value: new THREE.Color(0x00f5d4) },
+      uColorB: { value: new THREE.Color(0xfca311) }
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uFlash;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        if (uFlash <= 0.005) discard;
+        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.2);
+        float hexWave = abs(sin(vLocalPos.x * 4.5 + uTime * 8.0) * sin(vLocalPos.y * 4.5 - uTime * 6.0) * sin(vLocalPos.z * 4.5));
+        float grid = smoothstep(0.08, 0.35, hexWave);
+        vec3 col = mix(uColorA, uColorB, 1.0 - uFlash);
+        float alpha = uFlash * (0.28 + 0.58 * rim + 0.32 * grid);
+        gl_FragColor = vec4(col * (1.2 + uFlash), clamp(alpha, 0.0, 0.85));
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+  const shieldBubbleMesh = new THREE.Mesh(shieldBubbleGeo, shieldBubbleMat);
+  shieldBubbleMesh.visible = false;
+  shipGroup.add(shieldBubbleMesh);
+
   const rigAccentMat = new THREE.MeshBasicMaterial({ color: 0x00f5d4 });
   const cockpitRig = new THREE.Group();
   camera.add(cockpitRig);
@@ -1151,6 +1199,8 @@ export function createWorldScene(canvas) {
   oreInstanced.instanceMatrix.needsUpdate = true;
   let oreCursor = 0;
 
+  const ANCIENT_SHARD_COLOR = new THREE.Color(0xff5e7e);
+
   function spawnOreChunk(worldPos, mineralType) {
     const slot = orePool[oreCursor];
     oreCursor = (oreCursor + 1) % ORE_POOL;
@@ -1159,7 +1209,8 @@ export function createWorldScene(canvas) {
     slot.vel.set((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
     slot.type = mineralType;
     slot.life = 30;
-    oreInstanced.setColorAt(slot.index, MINERAL_TYPES[mineralType].color);
+    const col = mineralType === 3 ? ANCIENT_SHARD_COLOR : (MINERAL_TYPES[mineralType]?.color || MINERAL_TYPES[0].color);
+    oreInstanced.setColorAt(slot.index, col);
     if (oreInstanced.instanceColor) oreInstanced.instanceColor.needsUpdate = true;
   }
 
@@ -1697,6 +1748,15 @@ export function createWorldScene(canvas) {
     dustMat.uniforms.uCamPos.value.copy(shipGroup.position);
     streakMat.uniforms.uTime.value = elapsed;
     streakMat.uniforms.uCamPos.value.copy(shipGroup.position);
+    if (STATE.shieldFlashTimer > 0) {
+      STATE.shieldFlashTimer = Math.max(0, STATE.shieldFlashTimer - dt);
+      shieldBubbleMesh.visible = true;
+      shieldBubbleMat.uniforms.uTime.value = elapsed;
+      shieldBubbleMat.uniforms.uFlash.value = Math.min(1, STATE.shieldFlashTimer / 0.25);
+    } else {
+      shieldBubbleMesh.visible = false;
+      shieldBubbleMat.uniforms.uFlash.value = 0;
+    }
     if (forgeCore) {
       forgeCore.rotation.y = elapsed * 0.7;
       forgeCore.rotation.x = elapsed * 0.35;
@@ -1941,7 +2001,7 @@ export function createWorldScene(canvas) {
       o.rot += dt * 3.2;
       SCRATCH.toCenter.subVectors(shipGroup.position, o.pos);
       const dist = SCRATCH.toCenter.length();
-      if (!holdFull && dist < magnetRange) {
+      if ((o.type === 3 || !holdFull) && dist < magnetRange) {
         SCRATCH.toCenter.divideScalar(Math.max(dist, 0.01));
         o.vel.addScaledVector(SCRATCH.toCenter, 44 * dt * 2.4);
         // Curved tangential magnetic trajectory
@@ -1963,17 +2023,23 @@ export function createWorldScene(canvas) {
       }
       o.vel.multiplyScalar(Math.exp(-1.1 * dt));
       o.pos.addScaledVector(o.vel, dt);
-      if (!holdFull && dist < 4.4) {
+      if ((o.type === 3 || !holdFull) && dist < 4.4) {
         o.active = false;
-        STATE.cargo[o.type]++;
-        STATE.currentMass = (SHIP_CLASSES[STATE.shipClass]?.hullMass || 10) + getCargoTotal() * 0.25;
-        if (onOreCollected) onOreCollected(o.type, oreComboStep);
+        if (o.type === 3) {
+          STATE.ancientShards = (STATE.ancientShards || 0) + 1;
+          if (onOreCollected) onOreCollected(2, oreComboStep);
+          emitStateChange('toast', { message: `SALVAGED ANCIENT CORE SHARD (${CONFIG.world.ancientShardValue} CR @ STATION)` });
+        } else {
+          STATE.cargo[o.type]++;
+          STATE.currentMass = (SHIP_CLASSES[STATE.shipClass]?.hullMass || 10) + getCargoTotal() * 0.25;
+          if (onOreCollected) onOreCollected(o.type, oreComboStep);
+          advanceOnboardingStep(3);
+          advanceContract('mine', 1, o.type);
+        }
         oreComboStep = Math.min(8, oreComboStep + 1);
         oreComboTimer = 2.0;
         emitStateChange('hudUpdate');
         persistProfiles();
-        advanceOnboardingStep(3);
-        advanceContract('mine', 1, o.type);
         SCRATCH.dummy.position.set(0, -99999, 0);
         SCRATCH.dummy.scale.setScalar(0.001);
         SCRATCH.dummy.updateMatrix();
@@ -2105,6 +2171,8 @@ export function createWorldScene(canvas) {
     updateCinematicCamera,
     toggleFloodlights,
     triggerSonarWave,
+    spawnSparks,
+    spawnOreChunk,
     spawnForgeSparks: (mineralType, count = 18) => spawnSparks(CONFIG.world.starForgePos, MINERAL_TYPES[mineralType].color, count),
     updateEnvironment,
     updateCombatAndHarvest,

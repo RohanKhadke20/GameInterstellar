@@ -199,9 +199,73 @@
       width: 100%;
       transition: width 0.12s ease-out;
     }
+    #bar-shield { background: linear-gradient(90deg, #14213D, #00F5D4); }
+    #bar-shield.regen { background: linear-gradient(90deg, #00F5D4, #FCA311); animation: arcPulseWarn 0.7s ease-in-out infinite alternate; }
     #bar-hull { background: linear-gradient(90deg, #14213D, #FFFFFF); }
     #bar-forge { background: linear-gradient(90deg, #14213D, #FCA311); }
     #bar-cargo { background: linear-gradient(90deg, #14213D, #E5E5E5); }
+
+    /* Active Drone Lock Bracket & Directional Threat Chevron */
+    #drone-target-bracket {
+      position: fixed;
+      width: 68px;
+      height: 68px;
+      pointer-events: none;
+      z-index: 12;
+      transform: translate(-50%, -50%);
+      opacity: 0;
+      transition: opacity 0.12s linear;
+    }
+    #drone-target-bracket::before, #drone-target-bracket::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border: 1.5px solid #FF2A54;
+      clip-path: polygon(0 0, 28% 0, 28% 4%, 4% 4%, 4% 28%, 0 28%, 0 72%, 4% 72%, 4% 96%, 28% 96%, 28% 100%, 0 100%, 72% 100%, 100% 100%, 100% 72%, 96% 72%, 96% 96%, 72% 96%, 72% 0, 100% 0, 100% 28%, 96% 28%, 96% 4%, 72% 4%);
+    }
+    .drone-lock-meta {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.84);
+      border: 1px solid #FF2A54;
+      padding: 2px 6px;
+      border-radius: 2px;
+      font-size: 8px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      color: #FFFFFF;
+      white-space: nowrap;
+      text-align: center;
+      min-width: 78px;
+    }
+    .drone-hp-track {
+      width: 100%;
+      height: 3px;
+      background: rgba(20, 33, 61, 0.9);
+      margin-top: 2px;
+      border-radius: 1px;
+      overflow: hidden;
+    }
+    #drone-hp-fill {
+      height: 100%;
+      width: 100%;
+      background: linear-gradient(90deg, #FCA311, #FF2A54);
+    }
+    #threat-indicator {
+      position: absolute;
+      width: 176px;
+      height: 176px;
+      transform: translate(-50%, -50%) rotate(0deg);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.14s ease;
+    }
+    #threat-indicator.active {
+      opacity: 1;
+      animation: arcPulseWarn 0.35s ease-in-out infinite alternate;
+    }
 
     .credits-hero-row {
       display: flex;
@@ -1560,6 +1624,8 @@
           <span class="hud-region-dot"></span>
           <span id="val-zone">SHALLOW ASTEROID BELT</span>
         </div>
+        <div class="stat-row"><span class="stat-label">ENERGY SHIELD</span><strong class="stat-val" id="val-shield" style="color:var(--cyan);">80 / 80</strong></div>
+        <div class="bar-wrap segmented"><div class="bar-fill" id="bar-shield"></div></div>
         <div class="stat-row"><span class="stat-label">HULL INTEGRITY</span><strong class="stat-val" id="val-hull">100 / 100</strong></div>
         <div class="bar-wrap segmented"><div class="bar-fill" id="bar-hull"></div></div>
         <div class="stat-row"><span class="stat-label">CARGO HOLD</span><strong class="stat-val" id="val-cargo-cap">0 / 120</strong></div>
@@ -1568,6 +1634,7 @@
           <span class="ore-mini-item"><i class="dot dot-ti"></i> Ti <strong id="val-ore-ti">0</strong></span>
           <span class="ore-mini-item"><i class="dot dot-he"></i> He3 <strong id="val-ore-he">0</strong></span>
           <span class="ore-mini-item"><i class="dot dot-ae"></i> Ae <strong id="val-ore-ae">0</strong></span>
+          <span class="ore-mini-item" style="color:#FF5E7E;">&#9670; <strong id="val-shards">0</strong></span>
         </div>
         <div class="hud-kinematics-row">
           <div><span class="stat-label">VEL </span><strong class="stat-val" id="val-speed">0.0 m/s</strong></div>
@@ -1662,7 +1729,7 @@
           </div>
           <div style="font-size:9px; color:var(--dim); line-height:1.4;">
             <span class="key-badge">WASD</span> <span class="key-badge">SPC/CTL</span> <span class="key-badge">Q/E</span> <span class="key-badge">SHIFT</span> <span class="key-badge">Z</span> FA<br/>
-            <span class="key-badge">TAB</span> Sonar &nbsp; <span class="key-badge">F</span> Laser &nbsp; <span class="key-badge">B</span> Dock &nbsp; <span class="key-badge">F3</span> Lab
+            <span class="key-badge">LMB/C</span> Pulse &nbsp; <span class="key-badge">F</span> Laser &nbsp; <span class="key-badge">TAB</span> Scan &nbsp; <span class="key-badge">B</span> Dock
           </div>
         </div>
       </div>
@@ -1701,11 +1768,21 @@
       <line x1="2" y1="12" x2="6" y2="12" stroke="#FCA311" stroke-width="1.6" />
       <line x1="18" y1="12" x2="22" y2="12" stroke="#FCA311" stroke-width="1.6" />
     </svg>
+    <svg id="threat-indicator" viewBox="0 0 180 180">
+      <path d="M 90 4 L 98 20 L 90 16 L 82 20 Z" fill="#FF2A54" stroke="#FCA311" stroke-width="1" />
+    </svg>
     <svg id="crosshair" viewBox="0 0 48 48">
       <circle cx="24" cy="24" r="2" fill="#FCA311" />
       <path d="M14 24 H8 M40 24 H34 M24 14 V8 M24 40 V34" stroke="#E5E5E5" stroke-width="1.4" stroke-linecap="round" />
       <circle cx="24" cy="24" r="14" fill="none" stroke="rgba(252,163,17,0.45)" stroke-width="1" stroke-dasharray="3 5" />
     </svg>
+  </div>
+
+  <div id="drone-target-bracket">
+    <div class="drone-lock-meta">
+      <span id="drone-lock-label">DRONE • 0M</span>
+      <div class="drone-hp-track"><div id="drone-hp-fill"></div></div>
+    </div>
   </div>
 
   <!-- HUD_NAVIGATION: 3D-to-2D On-Screen & Edge-Clamped Directional Waypoint Markers -->
@@ -1940,6 +2017,13 @@
                 <button class="btn-profile" data-sell="2">SELL AETHER</button>
               </div>
             </div>
+            <div class="cargo-sell-card" style="margin-top:8px; flex-direction:row; justify-content:space-between; align-items:center;">
+              <div>
+                <div><span style="color:#FF5E7E; font-weight:700;">Ancient Core Shards</span> &nbsp;<strong id="shop-qty-shards">0</strong></div>
+                <div style="font-size:9.5px; color:var(--dim);" id="shop-price-shards">180 CR / shard • Drone Salvage</div>
+              </div>
+              <button class="btn-profile" id="btn-sell-shards">SELL SHARDS</button>
+            </div>
           </div>
         </div>
 
@@ -2063,7 +2147,8 @@
         <div><span class="key-badge">MOUSE</span> Smooth Pitch &amp; Yaw</div>
         <div><span class="key-badge">Q / E</span> 6-DOF Roll</div>
         <div><span class="key-badge">SHIFT</span> Overdrive Boost</div>
-        <div><span class="key-badge">F / LMB</span> Thermal Mining Laser</div>
+        <div><span class="key-badge">LMB / C</span> Twin Pulse Cannons</div>
+        <div><span class="key-badge">F</span> Thermal Mining Laser</div>
         <div><span class="key-badge">TAB</span> 3D Sonar Scanner</div>
         <div><span class="key-badge">B</span> Orbital Shop &amp; Drydock (&lt;45m, &lt;12 u/s)</div>
         <div><span class="key-badge">Z</span> Flight Assist (FA-ON / FA-OFF)</div>

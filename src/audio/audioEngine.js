@@ -752,6 +752,121 @@ export class ProceduralAudioEngine {
     this.playThud(0.55);
   }
 
+  // Twin-pulse plasma cannon discharge (swept triangle + high-pass snap)
+  playPulseCannon() {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    for (let i = 0; i < 2; i++) {
+      const t = now + i * 0.018;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(920 + i * 65, t);
+      osc.frequency.exponentialRampToValueAtTime(195, t + 0.11);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.125);
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(t);
+      osc.stop(t + 0.14);
+    }
+
+    if (this.noiseBurstBuf) {
+      const snapSrc = this.ctx.createBufferSource();
+      snapSrc.buffer = this.noiseBurstBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2200, now);
+      const sGain = this.ctx.createGain();
+      sGain.gain.setValueAtTime(0.14, now);
+      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+      snapSrc.connect(hp);
+      hp.connect(sGain);
+      sGain.connect(this.sfxBus);
+      snapSrc.start(now);
+      snapSrc.stop(now + 0.04);
+    }
+  }
+
+  // Shield absorption harmonic shimmer
+  playShieldImpact(intensity = 0.7) {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(680, now);
+    bp.frequency.exponentialRampToValueAtTime(1480, now + 0.22);
+    bp.Q.value = 3.2;
+
+    const bus = this.ctx.createGain();
+    bus.gain.setValueAtTime(0.001, now);
+    bus.gain.linearRampToValueAtTime(0.14 * Math.max(0.4, Math.min(1.2, intensity)), now + 0.014);
+    bus.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+    bp.connect(bus);
+    bus.connect(this.sfxBus);
+
+    [520, 780, 1170].forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = idx === 1 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.12, now + 0.24);
+      osc.connect(bp);
+      osc.start(now);
+      osc.stop(now + 0.29);
+    });
+  }
+
+  // Distant Magnetar defense drone explosion rumble
+  playDroneExplosion(dist = 60, pan = 0) {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const atten = Math.max(0.28, Math.min(1.0, 1.15 - dist / 240));
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = Math.max(-0.95, Math.min(0.95, pan || 0));
+    panner.connect(this.sfxBus);
+
+    const sub = this.ctx.createOscillator();
+    const sGain = this.ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(145, now);
+    sub.frequency.exponentialRampToValueAtTime(32, now + 0.55);
+    sGain.gain.setValueAtTime(0.001, now);
+    sGain.gain.linearRampToValueAtTime(0.26 * atten, now + 0.015);
+    sGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.62);
+    sub.connect(sGain);
+    sGain.connect(panner);
+    sub.start(now);
+    sub.stop(now + 0.65);
+
+    if (this.pinkNoiseBuf) {
+      const rumbleSrc = this.ctx.createBufferSource();
+      rumbleSrc.buffer = this.pinkNoiseBuf;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(380, now);
+      lp.frequency.exponentialRampToValueAtTime(58, now + 0.68);
+      lp.Q.value = 1.4;
+
+      const rGain = this.ctx.createGain();
+      rGain.gain.setValueAtTime(0.001, now);
+      rGain.gain.linearRampToValueAtTime(0.24 * atten, now + 0.025);
+      rGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.72);
+      rumbleSrc.connect(lp);
+      lp.connect(rGain);
+      rGain.connect(panner);
+      rumbleSrc.start(now);
+      rumbleSrc.stop(now + 0.75);
+    }
+
+    const tid = setTimeout(() => {
+      this.cleanupTimers.delete(tid);
+      try { panner.disconnect(); } catch {}
+    }, 850);
+    this.cleanupTimers.add(tid);
+  }
+
   // Phase 1: Low static crackle & Unknown Voice transmission cut-off
   playStaticPulse(duration = 0.48) {
     if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;

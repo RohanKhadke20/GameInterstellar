@@ -32,7 +32,19 @@ export const CONFIG = {
     dockingBayPos: new THREE.Vector3(30, 4, -76),
     dockMaxRange: 45,
     dockMaxSpeed: 12,
-    sonarCost: 20
+    sonarCost: 20,
+    ancientShardValue: 180
+  },
+  combat: {
+    pulseCost: 6,
+    pulseHeat: 4,
+    pulseCooldown: 0.22,
+    pulseBaseDamage: 22,
+    pulseSpeed: 260,
+    shieldRegenDelay: 3.5,
+    shieldRegenRate: 12,
+    shieldRegenCapDraw: 4,
+    shieldRegenMinCapPct: 25
   },
   physics: {
     shipRadius: 2.6,
@@ -66,9 +78,9 @@ export const PHYSICS_DEFAULTS = {
 };
 
 export const SHIP_CLASSES = {
-  vanguard: { name: 'Vanguard Scout',      short: 'VANGUARD', hullMass: 10, baseSpeed: 45, boostSpeed: 84, accel: 52, drag: 1.48, rollAccel: 5.4, baseCargo: 120, baseHull: 100, armorMult: 0.95, scannerBonus: 55, laserMult: 1.0,  boostDrain: 17, accentHex: 0x00F5D4 },
-  titan:    { name: 'Titan Hauler',        short: 'TITAN',    hullMass: 28, baseSpeed: 28, boostSpeed: 56, accel: 34, drag: 1.72, rollAccel: 4.2, baseCargo: 350, baseHull: 220, armorMult: 0.62, scannerBonus: 0,  laserMult: 1.35, boostDrain: 19, accentHex: 0xFCA311 },
-  specter:  { name: 'Specter Interceptor', short: 'SPECTER',  hullMass: 8,  baseSpeed: 52, boostSpeed: 98, accel: 64, drag: 1.32, rollAccel: 6.8, baseCargo: 80,  baseHull: 130, armorMult: 1.05, scannerBonus: 20, laserMult: 1.05, boostDrain: 12, accentHex: 0xFFFFFF }
+  vanguard: { name: 'Vanguard Scout',      short: 'VANGUARD', hullMass: 10, baseSpeed: 45, boostSpeed: 84, accel: 52, drag: 1.48, rollAccel: 5.4, baseCargo: 120, baseHull: 100, baseShield: 80,  armorMult: 0.95, scannerBonus: 55, laserMult: 1.0,  boostDrain: 17, accentHex: 0x00F5D4 },
+  titan:    { name: 'Titan Hauler',        short: 'TITAN',    hullMass: 28, baseSpeed: 28, boostSpeed: 56, accel: 34, drag: 1.72, rollAccel: 4.2, baseCargo: 350, baseHull: 220, baseShield: 140, armorMult: 0.62, scannerBonus: 0,  laserMult: 1.35, boostDrain: 19, accentHex: 0xFCA311 },
+  specter:  { name: 'Specter Interceptor', short: 'SPECTER',  hullMass: 8,  baseSpeed: 52, boostSpeed: 98, accel: 64, drag: 1.32, rollAccel: 6.8, baseCargo: 80,  baseHull: 130, baseShield: 110, armorMult: 1.05, scannerBonus: 20, laserMult: 1.05, boostDrain: 12, accentHex: 0xFFFFFF }
 };
 
 export const MINERAL_TYPES = [
@@ -289,6 +301,7 @@ function sanitizeProfile(raw, cs) {
     forgePoints: Number.isFinite(Number(src.forgePoints)) ? Math.max(0, Number(src.forgePoints)) : 0,
     deposited: sanitizeNumArray3(src.deposited),
     cargo: sanitizeNumArray3(src.cargo),
+    ancientShards: Number.isFinite(Number(src.ancientShards)) ? Math.max(0, Math.floor(Number(src.ancientShards))) : 0,
     credits: Number.isFinite(Number(src.credits)) ? Math.max(0, Math.floor(Number(src.credits))) : 0,
     upgrades: upg,
     repairKits: Number.isFinite(Number(src.repairKits)) ? Math.max(0, Math.floor(Number(src.repairKits))) : 1,
@@ -375,6 +388,11 @@ export const STATE = {
   floodLightOn: true,
   hull: 100,
   maxHull: 100,
+  shield: 80,
+  maxShield: 80,
+  shieldRegenDelayTimer: 0,
+  shieldFlashTimer: 0,
+  shieldRegenerating: false,
   energy: 100,
   maxEnergy: 100,
   energyRegen: 14,
@@ -382,6 +400,12 @@ export const STATE = {
   thermalLockout: false,
   thermalLockoutTimer: 0,
   thermalWarned: false,
+  weaponCooldown: 0,
+  pulseFiring: false,
+  droneThreatActive: false,
+  droneThreatAngle: 0,
+  lockedDroneInfo: null,
+  ancientShards: typeof initProf?.ancientShards === 'number' ? initProf.ancientShards : 0,
   flightAssist: true,
   currentMass: 10,
   currentRegion: 'OPEN_SPACE',
@@ -493,6 +517,11 @@ export const SCRATCH = {
   tangVec: new THREE.Vector3(),
   cometPos: new THREE.Vector3(),
   beaconPos: new THREE.Vector3(),
+  projPos: new THREE.Vector3(),
+  projVel: new THREE.Vector3(),
+  steer: new THREE.Vector3(),
+  targetDir: new THREE.Vector3(),
+  leadPos: new THREE.Vector3(),
   dummy: new THREE.Object3D()
 };
 
@@ -598,6 +627,89 @@ export function computeMagnetarHullDrain(hullLevel = 1) {
   return 4.5 * Math.max(0.1, 1 - 0.12 * hullLevel);
 }
 
+export function computeShieldMax(shipClassKey = STATE.shipClass, hullLevel = 1) {
+  const cls = SHIP_CLASSES[shipClassKey] || SHIP_CLASSES.vanguard;
+  const baseShield = cls.baseShield ?? 80;
+  return Math.round(baseShield * (1 + 0.25 * (Math.max(1, hullLevel) - 1)));
+}
+
+export function applyShieldedDamage(stateObj, rawDamage) {
+  if (!stateObj || rawDamage <= 0) {
+    return { shieldAbsorbed: 0, hullDamage: 0 };
+  }
+  stateObj.shieldRegenDelayTimer = CONFIG.combat.shieldRegenDelay;
+  const curShield = Math.max(0, stateObj.shield || 0);
+  const shieldAbsorbed = Math.min(curShield, rawDamage);
+  stateObj.shield = Math.max(0, curShield - shieldAbsorbed);
+  const hullDamage = Math.max(0, rawDamage - shieldAbsorbed);
+  if (hullDamage > 0) {
+    stateObj.hull = Math.max(0, (stateObj.hull || 0) - hullDamage);
+  }
+  if (shieldAbsorbed > 0) {
+    stateObj.shieldFlashTimer = 0.25;
+  }
+  return { shieldAbsorbed, hullDamage };
+}
+
+export function computeShieldRegenStep({
+  shield = 0,
+  maxShield = 80,
+  energy = 0,
+  maxEnergy = 100,
+  regenDelayTimer = 0,
+  dt = 0
+}) {
+  const nextDelay = Math.max(0, regenDelayTimer - dt);
+  const capPct = (energy / Math.max(1, maxEnergy)) * 100;
+  if (dt <= 0 || nextDelay > 0 || shield >= maxShield || capPct <= CONFIG.combat.shieldRegenMinCapPct) {
+    return {
+      shield,
+      energy,
+      regenDelayTimer: nextDelay,
+      regenerating: false,
+      capDrawRate: 0
+    };
+  }
+  const spGain = Math.min(maxShield - shield, CONFIG.combat.shieldRegenRate * dt);
+  const effectiveDt = spGain / CONFIG.combat.shieldRegenRate;
+  const capDraw = Math.min(energy, CONFIG.combat.shieldRegenCapDraw * effectiveDt);
+  return {
+    shield: Number(Math.min(maxShield, shield + spGain).toFixed(4)),
+    energy: Number(Math.max(0, energy - capDraw).toFixed(4)),
+    regenDelayTimer: nextDelay,
+    regenerating: spGain > 0,
+    capDrawRate: spGain > 0 ? CONFIG.combat.shieldRegenCapDraw : 0
+  };
+}
+
+export function computePulseBoltDamage(laserLevel = 1) {
+  return Number((CONFIG.combat.pulseBaseDamage * (1 + 0.2 * (Math.max(1, laserLevel) - 1))).toFixed(4));
+}
+
+export function tryConsumePulseShot(stateObj) {
+  if (!stateObj || stateObj.thermalLockout) {
+    return { fired: false, reason: 'THERMAL_LOCKOUT', damage: 0 };
+  }
+  if ((stateObj.weaponCooldown || 0) > 0) {
+    return { fired: false, reason: 'COOLDOWN', damage: 0 };
+  }
+  if ((stateObj.energy || 0) < CONFIG.combat.pulseCost) {
+    return { fired: false, reason: 'LOW_CAPACITOR', damage: 0 };
+  }
+  stateObj.energy = Math.max(0, stateObj.energy - CONFIG.combat.pulseCost);
+  const nextHeat = Math.min(100, (stateObj.heat || 0) + CONFIG.combat.pulseHeat);
+  stateObj.heat = nextHeat;
+  let triggeredLockout = false;
+  if (nextHeat >= 100) {
+    stateObj.thermalLockout = true;
+    stateObj.thermalLockoutTimer = 3.0;
+    triggeredLockout = true;
+  }
+  stateObj.weaponCooldown = CONFIG.combat.pulseCooldown;
+  const dmg = computePulseBoltDamage(stateObj.upgrades?.laser || 1);
+  return { fired: true, damage: dmg, triggeredLockout };
+}
+
 export function computeMarketRates(visitIndex = 0) {
   if (visitIndex <= 0) return [1, 1, 1];
   return [0, 1, 2].map((idx) => Number((1 + 0.10 * Math.sin(visitIndex * 1.618 + idx * 2.094)).toFixed(4)));
@@ -648,6 +760,9 @@ export function selectShipClass(classKey) {
   STATE.shipClass = classKey;
   recomputeProgression(false);
   STATE.hull = STATE.maxHull;
+  STATE.shield = STATE.maxShield;
+  STATE.shieldRegenDelayTimer = 0;
+  STATE.shieldFlashTimer = 0;
   return cls;
 }
 
@@ -664,6 +779,7 @@ export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   STATE.constructedSegments = 0;
   STATE.deposited = [0, 0, 0];
   STATE.cargo = [0, 0, 0];
+  STATE.ancientShards = 0;
   STATE.credits = 0;
   STATE.upgrades = defaultUpgrades();
   STATE.repairKits = 1;
@@ -675,6 +791,13 @@ export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   STATE.thermalLockout = false;
   STATE.thermalLockoutTimer = 0;
   STATE.thermalWarned = false;
+  STATE.weaponCooldown = 0;
+  STATE.pulseFiring = false;
+  STATE.shieldRegenDelayTimer = 0;
+  STATE.shieldFlashTimer = 0;
+  STATE.shieldRegenerating = false;
+  STATE.droneThreatActive = false;
+  STATE.lockedDroneInfo = null;
   STATE.flightAssist = true;
   STATE.dockingVisits = 0;
   STATE.marketRates = [1, 1, 1];
@@ -690,6 +813,7 @@ export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   STATE.telemetry = { twr: 0, accelMag: 0, capNetRate: 0, magnetarForce: 0 };
   recomputeProgression(false);
   STATE.hull = STATE.maxHull;
+  STATE.shield = STATE.maxShield;
   STATE.energy = STATE.maxEnergy;
 }
 
@@ -719,6 +843,7 @@ export function persistProfiles() {
       forgePoints: STATE.forgePoints,
       deposited: [...STATE.deposited],
       cargo: [...STATE.cargo],
+      ancientShards: STATE.ancientShards || 0,
       credits: STATE.credits,
       upgrades: { ...STATE.upgrades },
       repairKits: STATE.repairKits,
@@ -766,6 +891,8 @@ export function recomputeProgression(announce = false) {
   STATE.shieldLevel = u.hull + Math.floor(constructed / 3);
   STATE.maxHull = cls.baseHull + (u.hull - 1) * 45 + Math.floor(constructed / 3) * 35;
   STATE.hull = Math.min(STATE.maxHull, STATE.hull);
+  STATE.maxShield = computeShieldMax(STATE.shipClass, u.hull);
+  STATE.shield = Math.min(STATE.maxShield, STATE.shield);
   STATE.cargoCapacity = cls.baseCargo + (u.cargo - 1) * 60 + constructed * 6;
   STATE.scannerRange = 260 + cls.scannerBonus + (u.sonar - 1) * 75 + Math.floor((constructed + 1) / 2) * 40;
   STATE.maxEnergy = 100 + constructed * 12 + (u.thrust - 1) * 10;
@@ -828,6 +955,7 @@ export function loadPilotProfile(callsignRaw) {
   STATE.constructedSegments = getConstructedSegments();
   STATE.deposited = prof.deposited ? [...prof.deposited] : [0, 0, 0];
   STATE.cargo = prof.cargo ? [...prof.cargo] : [0, 0, 0];
+  STATE.ancientShards = typeof prof.ancientShards === 'number' ? prof.ancientShards : 0;
   STATE.credits = typeof prof.credits === 'number' ? prof.credits : 0;
   STATE.upgrades = prof.upgrades ? { ...defaultUpgrades(), ...prof.upgrades } : defaultUpgrades();
   STATE.repairKits = typeof prof.repairKits === 'number' ? prof.repairKits : 1;
@@ -847,6 +975,7 @@ export function loadPilotProfile(callsignRaw) {
 
   recomputeProgression(false);
   STATE.hull = STATE.maxHull;
+  STATE.shield = STATE.maxShield;
   emitStateChange('profileLoaded', { callsign: cs, quality: prof.quality });
   emitStateChange('toast', { message: `LOADED PROFILE: ${cs}` });
   return true;
@@ -859,6 +988,7 @@ export function createNewPilotProfile(callsignRaw) {
   STATE.constructedSegments = 0;
   STATE.deposited = [0, 0, 0];
   STATE.cargo = [0, 0, 0];
+  STATE.ancientShards = 0;
   STATE.credits = 0;
   STATE.upgrades = defaultUpgrades();
   STATE.repairKits = 1;
@@ -869,6 +999,7 @@ export function createNewPilotProfile(callsignRaw) {
   STATE.contracts = generateContracts(1);
   recomputeProgression(false);
   STATE.hull = STATE.maxHull;
+  STATE.shield = STATE.maxShield;
   persistProfiles();
   emitStateChange('profileCreated', { callsign: cs });
   emitStateChange('toast', { message: `COMMISSIONED PILOT: ${cs}` });
@@ -902,6 +1033,20 @@ export function sellMineral(typeIndex) {
   return earned;
 }
 
+export function sellAncientShards() {
+  const count = Math.max(0, Math.floor(STATE.ancientShards || 0));
+  if (count <= 0) return 0;
+  const bonus = getRefineryBonusMultiplier();
+  const earned = Math.round(count * CONFIG.world.ancientShardValue * bonus);
+  STATE.credits += earned;
+  STATE.ancientShards = 0;
+  persistProfiles();
+  emitStateChange('purchase', { kind: 'sellShards' });
+  emitStateChange('hudUpdate');
+  emitStateChange('toast', { message: `SALVAGED ${count} ANCIENT CORE SHARD${count > 1 ? 'S' : ''} (+${earned} CR)` });
+  return earned;
+}
+
 export function sellAllMinerals() {
   const bonus = getRefineryBonusMultiplier();
   let baseEarned = 0;
@@ -909,6 +1054,11 @@ export function sellAllMinerals() {
     const market = STATE.marketRates?.[t] ?? 1;
     baseEarned += STATE.cargo[t] * MINERAL_TYPES[t].creditValue * market;
     STATE.cargo[t] = 0;
+  }
+  const shardCount = Math.max(0, Math.floor(STATE.ancientShards || 0));
+  if (shardCount > 0) {
+    baseEarned += shardCount * CONFIG.world.ancientShardValue;
+    STATE.ancientShards = 0;
   }
   const earned = Math.round(baseEarned * bonus);
   if (earned > 0) {
@@ -931,7 +1081,10 @@ export function purchaseUpgrade(upgradeKey) {
   STATE.credits -= cost;
   STATE.upgrades[u.key] = lvl + 1;
   recomputeProgression(false);
-  if (u.key === 'hull') STATE.hull = Math.min(STATE.maxHull, STATE.hull + 45);
+  if (u.key === 'hull') {
+    STATE.hull = Math.min(STATE.maxHull, STATE.hull + 45);
+    STATE.shield = Math.min(STATE.maxShield, STATE.shield + Math.round((SHIP_CLASSES[STATE.shipClass]?.baseShield || 80) * 0.25));
+  }
   persistProfiles();
   emitStateChange('purchase', { kind: 'upgrade', key: u.key, level: STATE.upgrades[u.key] });
   emitStateChange('hudUpdate');
@@ -1035,6 +1188,9 @@ export function executeEmergencyRecovery() {
   const { lost, remaining } = applyEmergencyRecoveryPenalty(STATE.cargo);
   STATE.cargo = remaining;
   STATE.hull = STATE.maxHull;
+  STATE.shield = STATE.maxShield;
+  STATE.shieldRegenDelayTimer = 0;
+  STATE.shieldFlashTimer = 0;
   STATE.energy = STATE.maxEnergy;
   STATE.heat = 0;
   STATE.thermalLockout = false;

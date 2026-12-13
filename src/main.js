@@ -11,12 +11,23 @@ import {
 } from './state/gameState.js';
 import { audioEngine } from './audio/audioEngine.js';
 import { createWorldScene } from './engine/worldScene.js';
+import { createCombatSystem } from './engine/combatSystem.js';
 import { createFlightController } from './engine/flightPhysics.js';
 import { createUIManager } from './ui/uiManager.js';
 import { createTelemetryOverlay } from './ui/telemetryOverlay.js';
 
 const canvas = document.getElementById('viewport-canvas');
 const world = createWorldScene(canvas);
+const combat = createCombatSystem({
+  scene: world.scene,
+  shipGroup: world.shipGroup,
+  camera: world.camera,
+  asteroids: world.asteroids,
+  queryLocalAsteroids: world.queryLocalAsteroids,
+  spawnSparks: world.spawnSparks,
+  spawnOreChunk: world.spawnOreChunk,
+  audio: audioEngine
+});
 
 let ui = null;
 const flight = createFlightController({
@@ -85,7 +96,8 @@ flight.attachInputs({
   onToggleTelemetry: (shiftKey) => telemetry.toggle(shiftKey),
   onRepairKit: () => useRepairKit(),
   onToggleAudio: () => ui.toggleAudioMute(),
-  onToggleFloodlight: () => world.toggleFloodlights()
+  onToggleFloodlight: () => world.toggleFloodlights(),
+  onEmergencyRecovery: () => combat.resetAll()
 });
 
 // Boot application state, visuals & Phase 1 Opening Blackout sequence
@@ -154,6 +166,7 @@ function tick(now) {
     wantsMining,
     onOreCollected: (oreType, comboStep) => audioEngine.playCrystalPickup(oreType, comboStep)
   });
+  combat.update(dt, wantsMining);
 
   if (dForge > 54) STATE.dockAutoSuppressed = false;
   if (STATE.playing && dForge <= CONFIG.world.dockMaxRange && curSpd < CONFIG.world.dockMaxSpeed && !STATE.drydockOpen && !STATE.dockAutoSuppressed) {
@@ -185,6 +198,7 @@ function cleanupAll() {
   telemetry.dispose();
   ui.dispose();
   flight.dispose();
+  combat.dispose();
   audioEngine.dispose();
   world.dispose();
 }

@@ -38,7 +38,13 @@ import {
   migrateSaveStore,
   readStorageStore,
   computeMagnetarCycleState,
-  computeCometTransitState
+  computeCometTransitState,
+  computeShieldMax,
+  applyShieldedDamage,
+  computeShieldRegenStep,
+  computePulseBoltDamage,
+  tryConsumePulseShot,
+  sellAncientShards
 } from '../src/state/gameState.js';
 
 function createLocalStorageMock() {
@@ -510,6 +516,139 @@ describe('Astrolith gameState core logic', () => {
       const inactiveComet = computeCometTransitState(35);
       expect(inactiveComet.active).toBe(false);
       expect(inactiveComet.shedding).toBe(false);
+    });
+  });
+
+  describe('Energy Shields & Pulse Cannon Weapon Gating', () => {
+    it('scales ShieldMax by ship class and Reinforced Hull Plating tier', () => {
+      // Base shield capacities: Vanguard = 80, Titan = 140, Specter = 110
+      expect(computeShieldMax('vanguard', 1)).toBe(80);
+      expect(computeShieldMax('titan', 1)).toBe(140);
+      expect(computeShieldMax('specter', 1)).toBe(110);
+
+      // +25% per tier above LV 1: ShieldMax = Base * (1 + 0.25 * (hullLevel - 1))
+      expect(computeShieldMax('vanguard', 3)).toBe(120); // 80 * 1.5
+      expect(computeShieldMax('titan', 5)).toBe(280);    // 140 * 2.0
+      expect(computeShieldMax('specter', 2)).toBe(138);  // Math.round(110 * 1.25)
+
+      selectShipClass('titan');
+      expect(STATE.maxShield).toBe(140);
+      expect(STATE.shield).toBe(140);
+    });
+
+    it('absorbs incoming damage into Energy Shields before overflowing into Hull HP', () => {
+      const mockState = { shield: 30, hull: 100, shieldRegenDelayTimer: 0, shieldFlashTimer: 0 };
+
+      // Partial shield absorption -> 0 hull damage, triggers 3.5s delay & 0.25s hex flash
+      const hit1 = applyShieldedDamage(mockState, 18);
+      expect(hit1.shieldAbsorbed).toBe(18);
+      expect(hit1.hullDamage).toBe(0);
+      expect(mockState.shield).toBe(12);
+      expect(mockState.hull).toBe(100);
+      expect(mockState.shieldRegenDelayTimer).toBe(3.5);
+      expect(mockState.shieldFlashTimer).toBe(0.25);
+
+      // Overflow damage -> exhausts remaining 12 SP and deals remaining 23 HP to hull
+      const hit2 = applyShieldedDamage(mockState, 35);
+      expect(hit2.shieldAbsorbed).toBe(12);
+      expect(hit2.hullDamage).toBe(23);
+      expect(mockState.shield).toBe(0);
+      expect(mockState.hull).toBe(77);
+    });
+
+    it('enforces 3.5s delay and >25% capacitor threshold for 12 SP/s shield regeneration drawing 4 cap/s', () => {
+      // Blocked during 3.5s delay countdown
+      const waiting = computeShieldRegenStep({
+        shield: 40,
+        maxShield: 80,
+        energy: 100,
+        maxEnergy: 100,
+        regenDelayTimer: 1.5,
+        dt: 1.0
+      });
+      expect(waiting.regenerating).toBe(false);
+      expect(waiting.shield).toBe(40);
+      expect(waiting.energy).toBe(100);
+      expect(waiting.regenDelayTimer).toBeCloseTo(0.5, 4);
+
+      // Blocked when capacitor <= 25% even after delay expires
+      const lowCap = computeShieldRegenStep({
+        shield: 40,
+        maxShield: 80,
+        energy: 25,
+        maxEnergy: 100,
+        regenDelayTimer: 0,
+        dt: 1.0
+      });
+      expect(lowCap.regenerating).toBe(false);
+      expect(lowCap.shield).toBe(40);
+      expect(lowCap.energy).toBe(25);
+
+      // Active regen: +12 SP/s, -4 capacitor/s when delay === 0 & capacitor > 25%
+      const active = computeShieldRegenStep({
+        shield: 40,
+        maxShield: 80,
+        energy: 60,
+        maxEnergy: 100,
+        regenDelayTimer: 0,
+        dt: 1.0
+      });
+      expect(active.regenerating).toBe(true);
+      expect(active.shield).toBeCloseTo(52, 4);
+      expect(active.energy).toBeCloseTo(56, 4);
+      expect(active.capDrawRate).toBe(4);
+    });
+
+    it('gates twin pulse cannons on cooldown, capacitor >= 6, thermal +4%, and Emergency Vent lockout', () => {
+      // Damage scales +20% per weapon/laser tier above LV 1
+      expect(computePulseBoltDamage(1)).toBe(22);
+      expect(computePulseBoltDamage(3)).toBeCloseTo(30.8, 4);
+      expect(computePulseBoltDamage(5)).toBeCloseTo(39.6, 4);
+
+      const wState = {
+        energy: 50,
+        heat: 94,
+        thermalLockout: false,
+        thermalLockoutTimer: 0,
+        weaponCooldown: 0,
+        upgrades: { laser: 2 }
+      };
+
+      const shot1 = tryConsumePulseShot(wState);
+      expect(shot1.fired).toBe(true);
+      expect(shot1.damage).toBeCloseTo(26.4, 4);
+      expect(wState.energy).toBe(44);
+      expect(wState.heat).toBe(98);
+      expect(wState.weaponCooldown).toBeCloseTo(0.22, 4);
+      expect(shot1.triggeredLockout).toBe(false);
+
+      // Blocked while 0.22s fire cooldown is active
+      expect(tryConsumePulseShot(wState).fired).toBe(false);
+
+      // Next shot hits 100% heat and triggers 3.0s Emergency Vent lockout
+      wState.weaponCooldown = 0;
+      const shot2 = tryConsumePulseShot(wState);
+      expect(shot2.fired).toBe(true);
+      expect(wState.heat).toBe(100);
+      expect(wState.thermalLockout).toBe(true);
+      expect(wState.thermalLockoutTimer).toBe(3.0);
+      expect(shot2.triggeredLockout).toBe(true);
+
+      // Blocked during Emergency Vent lockout
+      wState.weaponCooldown = 0;
+      expect(tryConsumePulseShot(wState).fired).toBe(false);
+
+      // Blocked when Reactor Capacitor < 6
+      wState.thermalLockout = false;
+      wState.energy = 5;
+      expect(tryConsumePulseShot(wState).fired).toBe(false);
+
+      // Ancient Core Shards sell for 180 CR at station
+      selectShipClass('vanguard');
+      STATE.ancientShards = 2;
+      expect(sellAncientShards()).toBe(360);
+      expect(STATE.ancientShards).toBe(0);
+      expect(STATE.credits).toBe(360);
     });
   });
 });

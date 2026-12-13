@@ -23,6 +23,7 @@ import {
   createNewPilotProfile,
   resetPilotProfile,
   sellMineral,
+  sellAncientShards,
   sellAllMinerals,
   purchaseUpgrade,
   purchaseRepairKit,
@@ -282,6 +283,8 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     document.getElementById('val-ore-ti').textContent = STATE.cargo[0];
     document.getElementById('val-ore-he').textContent = STATE.cargo[1];
     document.getElementById('val-ore-ae').textContent = STATE.cargo[2];
+    const shardsHud = document.getElementById('val-shards');
+    if (shardsHud) shardsHud.textContent = STATE.ancientShards || 0;
     document.getElementById('val-credits').textContent = `${Math.round(displayedCredits).toLocaleString()} CR`;
     document.getElementById('val-kits').textContent = STATE.repairKits;
     document.getElementById('val-lvl-thrust').textContent = `LV ${STATE.thrustLevel}`;
@@ -340,7 +343,14 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     document.getElementById('shop-qty-ti').textContent = STATE.cargo[0];
     document.getElementById('shop-qty-he').textContent = STATE.cargo[1];
     document.getElementById('shop-qty-ae').textContent = STATE.cargo[2];
+    const shardsCount = STATE.ancientShards || 0;
+    const shardQtyEl = document.getElementById('shop-qty-shards');
+    const shardPriceEl = document.getElementById('shop-price-shards');
+    const shardBtnEl = document.getElementById('btn-sell-shards');
     const bonusMult = getRefineryBonusMultiplier();
+    if (shardQtyEl) shardQtyEl.textContent = shardsCount;
+    if (shardPriceEl) shardPriceEl.textContent = `${Math.round(CONFIG.world.ancientShardValue * bonusMult)} CR / shard • Drone Salvage`;
+    if (shardBtnEl) shardBtnEl.disabled = shardsCount <= 0;
     const priceSpecs = [
       ['shop-price-ti', 0],
       ['shop-price-he', 1],
@@ -362,7 +372,7 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     document.getElementById('btn-use-kit').disabled = STATE.repairKits <= 0 || STATE.hull >= STATE.maxHull;
 
     const tot = getCargoTotal();
-    document.getElementById('btn-sell-all').disabled = tot <= 0;
+    document.getElementById('btn-sell-all').disabled = tot <= 0 && shardsCount <= 0;
     document.getElementById('btn-build-ring').disabled = tot <= 0 || STATE.forgePoints >= maxPts;
     document.querySelectorAll('[data-sell]').forEach((b) => { b.disabled = STATE.cargo[Number(b.dataset.sell)] <= 0; });
     document.querySelectorAll('[data-contrib]').forEach((b) => {
@@ -961,6 +971,19 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     document.getElementById('val-speed').textContent = `${curSpd.toFixed(1)} m/s`;
     document.getElementById('val-mass').textContent = `${(STATE.currentMass || 10).toFixed(1)} t`;
     document.getElementById('val-pos').textContent = `${Math.round(shipGroup.position.x)}, ${Math.round(shipGroup.position.y)}, ${Math.round(shipGroup.position.z)}`;
+
+    const shieldValEl = document.getElementById('val-shield');
+    const shieldBarEl = document.getElementById('bar-shield');
+    const shieldPct = (STATE.shield / Math.max(1, STATE.maxShield)) * 100;
+    if (shieldValEl) {
+      shieldValEl.textContent = `${Math.round(STATE.shield)} / ${STATE.maxShield}`;
+      shieldValEl.style.color = STATE.shield <= 0 ? '#FF2A54' : (STATE.shieldRegenerating ? '#FCA311' : '#00F5D4');
+    }
+    if (shieldBarEl) {
+      shieldBarEl.style.width = `${Math.max(0, Math.min(100, shieldPct))}%`;
+      shieldBarEl.classList.toggle('regen', Boolean(STATE.shieldRegenerating));
+    }
+
     document.getElementById('val-hull').textContent = `${Math.round(STATE.hull)} / ${STATE.maxHull}`;
     document.getElementById('bar-hull').style.width = `${(STATE.hull / STATE.maxHull) * 100}%`;
 
@@ -1092,6 +1115,40 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
     }
 
     document.getElementById('roll-ring').style.transform = `translate(-50%, -50%) rotate(${(-STATE.angVel.z * 14).toFixed(1)}deg)`;
+
+    // Directional Threat Indicator & Active Drone Target Lock Bracket
+    const threatEl = document.getElementById('threat-indicator');
+    if (threatEl) {
+      const showThreat = Boolean(STATE.playing && STATE.droneThreatActive);
+      threatEl.classList.toggle('active', showThreat);
+      if (showThreat) {
+        const deg = (STATE.droneThreatAngle * 180) / Math.PI;
+        threatEl.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
+      }
+    }
+
+    const bracketEl = document.getElementById('drone-target-bracket');
+    if (bracketEl) {
+      const info = STATE.playing ? STATE.lockedDroneInfo : null;
+      if (info) {
+        SCRATCH.wpProj.copy(info.pos).project(camera);
+        if (SCRATCH.wpProj.z < 1) {
+          const sx = (SCRATCH.wpProj.x * 0.5 + 0.5) * window.innerWidth;
+          const sy = (-SCRATCH.wpProj.y * 0.5 + 0.5) * window.innerHeight;
+          const hpPct = Math.max(0, Math.round((info.hp / Math.max(1, info.maxHp)) * 100));
+          bracketEl.style.left = `${sx.toFixed(1)}px`;
+          bracketEl.style.top = `${sy.toFixed(1)}px`;
+          bracketEl.style.opacity = '1';
+          document.getElementById('drone-lock-label').textContent = `DRONE • ${Math.round(info.dist)}M • ${hpPct}%`;
+          document.getElementById('drone-hp-fill').style.width = `${hpPct}%`;
+        } else {
+          bracketEl.style.opacity = '0';
+        }
+      } else {
+        bracketEl.style.opacity = '0';
+      }
+    }
+
     HUDNavigation.update(dForge, inShip);
 
     if (STATE.damageFlash > 0) {
@@ -1282,6 +1339,10 @@ export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   document.getElementById('btn-sell-all').addEventListener('click', () => {
     audio.unlock();
     sellAllMinerals();
+  });
+  document.getElementById('btn-sell-shards')?.addEventListener('click', () => {
+    audio.unlock();
+    sellAncientShards();
   });
   document.querySelectorAll('[data-contrib]').forEach((btn) => {
     btn.addEventListener('click', () => {

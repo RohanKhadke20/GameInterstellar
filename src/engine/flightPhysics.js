@@ -9,6 +9,8 @@ import {
   computeThermalStep,
   computeMagnetarShearForce,
   computeMagnetarHullDrain,
+  applyShieldedDamage,
+  computeShieldRegenStep,
   executeEmergencyRecovery,
   emitStateChange
 } from '../state/gameState.js';
@@ -38,6 +40,7 @@ export function createFlightController({ world, audio, callbacks }) {
   const localClosest = new THREE.Vector3();
   let arcHazardTimer = 3.5;
   let thermalAlarmCooldown = 0;
+  let handlersRef = null;
 
   function requestSafePointerLock() {
     if (STATE.touchMode || !canvas.requestPointerLock) return;
@@ -177,6 +180,7 @@ export function createFlightController({ world, audio, callbacks }) {
     // 4. Emergency Escape Pod Recovery on 0 HP
     if (STATE.hull <= 0) {
       executeEmergencyRecovery();
+      handlersRef?.onEmergencyRecovery?.();
       shipGroup.position.copy(CONFIG.world.dockingBayPos);
       shipGroup.quaternion.identity();
       return;
@@ -239,7 +243,7 @@ export function createFlightController({ world, audio, callbacks }) {
     if (STATE.playing) {
       const surge = (k['KeyW'] ? 1 : 0) - (k['KeyS'] ? 1 : 0) + STATE.touch.surge;
       const strafe = (k['KeyD'] ? 1 : 0) - (k['KeyA'] ? 1 : 0) + STATE.touch.strafe;
-      const heave = (k['Space'] ? 1 : 0) - ((k['ControlLeft'] || k['ControlRight'] || k['KeyC']) ? 1 : 0) + STATE.touch.vertical;
+      const heave = (k['Space'] ? 1 : 0) - ((k['ControlLeft'] || k['ControlRight']) ? 1 : 0) + STATE.touch.vertical;
       SCRATCH.thrust.addScaledVector(SCRATCH.fwd, surge);
       SCRATCH.thrust.addScaledVector(SCRATCH.right, strafe);
       SCRATCH.thrust.addScaledVector(SCRATCH.up, heave);
@@ -321,8 +325,9 @@ export function createFlightController({ world, audio, callbacks }) {
           );
           triggerArcDischargeVisual?.(arcOriginScratch, shipGroup.position);
           STATE.energy = Math.max(0, STATE.energy - 14);
-          STATE.hull = Math.max(0, STATE.hull - 6 * cls.armorMult);
-          STATE.damageFlash = 0.45;
+          const arcRes = applyShieldedDamage(STATE, 6 * cls.armorMult);
+          if (arcRes.shieldAbsorbed > 0) audio.playShieldImpact(0.65);
+          STATE.damageFlash = arcRes.hullDamage > 0 ? 0.45 : 0.16;
           STATE.shake = Math.max(STATE.shake, 0.35);
           audio.playArcShock();
           emitStateChange('toast', { message: 'LEVIATHAN ARC DISCHARGE — EMP SHOCK' });
@@ -341,10 +346,27 @@ export function createFlightController({ world, audio, callbacks }) {
           STATE.velocity.addScaledVector(magSwirlScratch, magAccel * 0.85 * dt);
         }
         const magDrain = computeMagnetarHullDrain(STATE.upgrades.hull);
-        STATE.hull = Math.max(0, STATE.hull - magDrain * dt);
+        applyShieldedDamage(STATE, magDrain * dt);
       }
+
+      // Energy Shield Regeneration after 3.5s delay & Capacitor > 25%
+      const sRegen = computeShieldRegenStep({
+        shield: STATE.shield,
+        maxShield: STATE.maxShield,
+        energy: STATE.energy,
+        maxEnergy: STATE.maxEnergy,
+        regenDelayTimer: STATE.shieldRegenDelayTimer,
+        dt
+      });
+      STATE.shield = sRegen.shield;
+      STATE.energy = sRegen.energy;
+      STATE.shieldRegenDelayTimer = sRegen.regenDelayTimer;
+      STATE.shieldRegenerating = sRegen.regenerating;
+      capNetRate -= sRegen.capDrawRate;
     } else {
       STATE.magnetarShearRatio = 0;
+      STATE.shieldRegenerating = false;
+      STATE.pulseFiring = false;
     }
     STATE.telemetry.capNetRate = capNetRate;
     STATE.telemetry.magnetarForce = fMagLocal;
@@ -394,6 +416,7 @@ export function createFlightController({ world, audio, callbacks }) {
   }
 
   function attachInputs(handlers) {
+    handlersRef = handlers;
     const onKeyDown = (e) => {
       audio.unlock();
       if (handlers.isInputFocused?.()) {
@@ -408,6 +431,8 @@ export function createFlightController({ world, audio, callbacks }) {
       }
       if (code === 'Space' && STATE.playing) e.preventDefault();
       STATE.keys[code] = true;
+
+      if (code === 'KeyC' && STATE.playing) STATE.pulseFiring = true;
 
       if (code === 'F3') {
         e.preventDefault();
@@ -427,20 +452,26 @@ export function createFlightController({ world, audio, callbacks }) {
 
     const onKeyUp = (e) => {
       STATE.keys[e.code] = false;
+      if (e.code === 'KeyC') STATE.pulseFiring = false;
     };
 
     const onMouseDown = (e) => {
       audio.unlock();
       if (!STATE.playing || STATE.telemetryTuning) return;
-      if (!STATE.touchMode && document.pointerLockElement !== canvas) requestSafePointerLock();
+      const isLocked = document.pointerLockElement === canvas;
+      if (!STATE.touchMode && !isLocked) requestSafePointerLock();
       if (e.button === 0) {
-        STATE.miningActive = true;
-        STATE.draggingLook = true;
+        if (isLocked) {
+          STATE.pulseFiring = true;
+        } else {
+          STATE.draggingLook = true;
+        }
       }
     };
 
     const onMouseUp = (e) => {
       if (e.button === 0) {
+        STATE.pulseFiring = false;
         STATE.miningActive = false;
         STATE.draggingLook = false;
       }
