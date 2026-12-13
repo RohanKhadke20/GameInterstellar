@@ -1266,11 +1266,12 @@ export function createWorldScene(canvas) {
       triggerHullMaterialize(STATE.shipClass);
     }
     const tHex = SHIP_THRUSTER_HEX[STATE.shipClass] || 0x00f5d4;
-    thrusterGlowMat.color.setHex(tHex);
-    showcaseThrusterLight.color.setHex(tHex);
     const tc = TRAIL_COLORS[STATE.thrusterTrail] || TRAIL_COLORS.amber;
     trailMat.color.setHex(tc.hex);
-    plumeMat.color.setHex(STATE.playing ? tc.hex : tHex);
+    const activeGlowHex = (STATE.playing || STATE.drydockOpen) ? tc.hex : tHex;
+    thrusterGlowMat.color.setHex(activeGlowHex);
+    showcaseThrusterLight.color.setHex(activeGlowHex);
+    plumeMat.color.setHex(activeGlowHex);
     asteroidShaderMat.uniforms.uScannerMax.value = STATE.scannerRange;
     syncStarForgeVisuals(getConstructedSegments());
   }
@@ -1300,7 +1301,29 @@ export function createWorldScene(canvas) {
   let currentEmergencyPulse = 1.0;
 
   let camOrbitInitialized = false;
+  let drydockCamActive = false;
+
+  function restoreCockpitCamera() {
+    drydockCamActive = false;
+    camOrbitInitialized = false;
+    showcaseKeyLight.visible = false;
+    showcaseRimLight.visible = false;
+    showcaseFillLight.visible = false;
+    floodLight.intensity = STATE.floodLightOn ? 180 : 0;
+    shipExterior.visible = false;
+    shipExterior.position.set(0, 0, 0);
+    shipExterior.rotation.set(0, 0, 0);
+    const activeVariant = hullVariants[activeHullKey] || hullVariants.vanguard;
+    if (activeVariant) activeVariant.plumes.visible = false;
+    cockpitRig.visible = true;
+    camera.position.set(0, 0, 0);
+    camera.quaternion.identity();
+    camera.fov = FLIGHT_FOV;
+    camera.updateProjectionMatrix();
+  }
+
   function resetToDrydock() {
+    drydockCamActive = false;
     shipGroup.position.set(-14, 10, -28);
     shipGroup.quaternion.identity();
     STATE.velocity.set(0, 0, 0);
@@ -1366,11 +1389,88 @@ export function createWorldScene(canvas) {
     }
 
     const activeVariant = hullVariants[activeHullKey] || hullVariants.vanguard;
+    if (phase === 'DRYDOCK_INSPECT') {
+      if (silhouetteModeActive) setSilhouetteMode(false);
+      if (!drydockCamActive) {
+        drydockCamActive = true;
+        camOrbitInitialized = false;
+      }
+      showcaseKeyLight.visible = true;
+      showcaseRimLight.visible = true;
+      showcaseFillLight.visible = true;
+      floodLight.intensity = 0;
+      cockpitRig.visible = false;
+      shipExterior.visible = true;
+      shipExterior.position.y = Math.sin(elapsed * 1.35) * 0.18;
+      shipExterior.rotation.y = elapsed * 0.24 + showcaseSpinKick;
+      shipExterior.rotation.z = Math.sin(elapsed * 0.8) * 0.03;
+
+      const tc = TRAIL_COLORS[STATE.thrusterTrail] || TRAIL_COLORS.amber;
+      plumeMat.color.setHex(tc.hex);
+      thrusterGlowMat.color.setHex(tc.hex);
+      showcaseThrusterLight.color.setHex(tc.hex);
+
+      if (activeVariant) activeVariant.plumes.visible = true;
+      const idleGlow = 0.42 + 0.14 * Math.sin(elapsed * 20.0);
+      plumeMat.opacity = idleGlow;
+      showcaseThrusterLight.intensity = 6.5 + idleGlow * 8.0;
+      for (let i = 0; i < launchPlumes.length; i++) {
+        launchPlumes[i].scale.z = 0.72 + 0.14 * Math.sin(elapsed * 26.0 + i * 1.4);
+      }
+
+      // Compute camera framing looking past the docked hull toward Star-Forge inside open Right 42% viewport
+      SCRATCH.rayDir.subVectors(CONFIG.world.starForgePos, shipGroup.position);
+      if (SCRATCH.rayDir.lengthSq() < 1) SCRATCH.rayDir.set(0, 0, -1);
+      SCRATCH.rayDir.normalize();
+      SCRATCH.rayOrigin.crossVectors(SCRATCH.rayDir, SCRATCH.axisY);
+      if (SCRATCH.rayOrigin.lengthSq() < 0.001) SCRATCH.rayOrigin.set(1, 0, 0);
+      SCRATCH.rayOrigin.normalize();
+
+      const swayX = -1.8 + Math.sin(elapsed * 0.28) * 1.1 + pointerX * 1.2;
+      SCRATCH.menuCamWorld
+        .copy(shipGroup.position)
+        .addScaledVector(SCRATCH.rayDir, -11.5)
+        .addScaledVector(SCRATCH.rayOrigin, swayX);
+      SCRATCH.menuCamWorld.y += 2.6 - pointerY * 0.8;
+
+      const isSplitDesktop = window.innerWidth > 980;
+      SCRATCH.hitPoint.copy(shipGroup.position).lerp(CONFIG.world.starForgePos, 0.36);
+      SCRATCH.hitPoint.y += 0.3;
+      if (isSplitDesktop) {
+        // Shift look target left so docked hull + Star-Forge Ring center in open Right 42% Bay Viewport
+        SCRATCH.hitPoint.addScaledVector(SCRATCH.rayOrigin, -5.2);
+      }
+
+      SCRATCH.menuLookMat.lookAt(SCRATCH.menuCamWorld, SCRATCH.hitPoint, SCRATCH.axisY);
+      SCRATCH.menuCamQuat.setFromRotationMatrix(SCRATCH.menuLookMat);
+      SCRATCH.invShipMat.copy(shipGroup.matrixWorld).invert();
+      SCRATCH.invQuat.copy(shipGroup.quaternion).invert();
+
+      SCRATCH.localShip.copy(SCRATCH.menuCamWorld).applyMatrix4(SCRATCH.invShipMat);
+      SCRATCH.rotQuat.copy(SCRATCH.invQuat).multiply(SCRATCH.menuCamQuat);
+
+      if (Math.abs(camera.fov - 56) > 0.05) {
+        camera.fov += (56 - camera.fov) * Math.min(1, dt * 4.5);
+        camera.updateProjectionMatrix();
+      }
+      if (!camOrbitInitialized) {
+        camera.position.copy(SCRATCH.localShip);
+        camera.quaternion.copy(SCRATCH.rotQuat);
+        camOrbitInitialized = true;
+      } else {
+        const alpha = 1 - Math.exp(-Math.min(1, dt * 5.0));
+        camera.position.lerp(SCRATCH.localShip, alpha);
+        camera.quaternion.slerp(SCRATCH.rotQuat, alpha);
+      }
+      return;
+    }
+
     if (phase === 'LAUNCH_TRANSITION') {
       if (silhouetteModeActive) setSilhouetteMode(false);
       showcaseKeyLight.visible = true;
       showcaseRimLight.visible = true;
       showcaseFillLight.visible = true;
+      floodLight.intensity = 0;
       cockpitRig.visible = false;
       shipExterior.visible = true;
       shipExterior.rotation.y *= Math.exp(-8.5 * dt);
@@ -2001,6 +2101,7 @@ export function createWorldScene(canvas) {
     syncProgressionVisuals,
     triggerHullMaterialize,
     resetToDrydock,
+    restoreCockpitCamera,
     updateCinematicCamera,
     toggleFloodlights,
     triggerSonarWave,

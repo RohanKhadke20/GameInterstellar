@@ -31,7 +31,8 @@ const flight = createFlightController({
 ui = createUIManager({
   world,
   audio: audioEngine,
-  flight
+  flight,
+  onToggleTelemetry: () => telemetry.toggle(false)
 });
 
 const telemetry = createTelemetryOverlay({
@@ -116,7 +117,9 @@ function tick(now) {
   let isBoosting = false;
   let maxSpd = (SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard).baseSpeed;
 
-  if (phase === 'ACTIVE_FLIGHT') {
+  if (STATE.drydockOpen) {
+    world.updateCinematicCamera(dt, rawDt, elapsed, 'DRYDOCK_INSPECT', {});
+  } else if (phase === 'ACTIVE_FLIGHT') {
     const step = flight.stepFlightPhysics(dt, rawDt, elapsed);
     curSpd = step.curSpd;
     isBoosting = step.isBoosting;

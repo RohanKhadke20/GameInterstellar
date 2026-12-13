@@ -9,6 +9,7 @@ import {
   STATE,
   SCRATCH,
   sanitizeCallsign,
+  computeMiningDistanceAttenuation,
   getUpgradeCost,
   getCargoTotal,
   getConstructedSegments,
@@ -36,7 +37,7 @@ import {
   subscribeState
 } from '../state/gameState.js';
 
-export function createUIManager({ world, audio, flight }) {
+export function createUIManager({ world, audio, flight, onToggleTelemetry }) {
   const { camera, shipGroup, asteroids } = world;
   const DRYDOCK_TABS = ['refinery', 'upgrades', 'cosmetics', 'megastructure', 'contracts'];
 
@@ -81,6 +82,9 @@ export function createUIManager({ world, audio, flight }) {
   const trackedTimers = new Set();
   const trackedRafs = new Set();
   let launchSpooling = false;
+  let displayedCredits = STATE.credits || 0;
+  const ARC_FLANK_LEN = 158;
+  const LOCK_RING_LEN = 176;
 
   function setCinematicPhase(nextPhase) {
     cinematicPhase = nextPhase;
@@ -243,8 +247,8 @@ export function createUIManager({ world, audio, flight }) {
 
   function syncQualityUI(label) {
     const p = CONFIG.qualityPresets[STATE.quality] || CONFIG.qualityPresets.high;
-    const lbl = label || p.label;
-    document.getElementById('btn-hud-qual').textContent = `${STATE.autoQuality ? 'AUTO' : 'MAN'}: ${lbl}`;
+    const lbl = (label || p.label).slice(0, 3);
+    document.getElementById('btn-hud-qual').textContent = `${STATE.autoQuality ? 'AU' : 'MN'}:${lbl}`;
     document.querySelectorAll('#quality-selector .seg-btn, #pause-quality-selector .seg-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.q === STATE.quality);
     });
@@ -278,7 +282,7 @@ export function createUIManager({ world, audio, flight }) {
     document.getElementById('val-ore-ti').textContent = STATE.cargo[0];
     document.getElementById('val-ore-he').textContent = STATE.cargo[1];
     document.getElementById('val-ore-ae').textContent = STATE.cargo[2];
-    document.getElementById('val-credits').textContent = `${STATE.credits} CR`;
+    document.getElementById('val-credits').textContent = `${Math.round(displayedCredits).toLocaleString()} CR`;
     document.getElementById('val-kits').textContent = STATE.repairKits;
     document.getElementById('val-lvl-thrust').textContent = `LV ${STATE.thrustLevel}`;
     document.getElementById('val-lvl-scan').textContent = `${STATE.scannerRange}m`;
@@ -370,40 +374,60 @@ export function createUIManager({ world, audio, flight }) {
     ).join('');
 
     const upgBox = document.getElementById('drydock-upgrades');
-    upgBox.innerHTML = DRYDOCK_UPGRADES.map((u) => {
+    upgBox.innerHTML = DRYDOCK_UPGRADES.map((u, idx) => {
       const lvl = STATE.upgrades[u.key] || 1;
       const maxed = lvl >= 5;
       const cost = getUpgradeCost(u.baseCost, lvl);
+      const tierPct = Math.round((lvl / 5) * 100);
       return `
-        <div class="upg-card">
+        <div class="upg-card" style="--stagger:${idx};">
           <div class="upg-card-top"><span>${u.name}</span><span>LV ${lvl}/5</span></div>
+          <div class="upg-tier-bar"><div class="upg-tier-fill" style="width:${tierPct}%;"></div></div>
           <div class="upg-card-desc">${u.desc}</div>
           <button class="btn-profile primary-prof" data-buy-upg="${u.key}" ${maxed || STATE.credits < cost ? 'disabled' : ''}>
-            ${maxed ? 'MAXED' : `UPGRADE (${cost} CR)`}
+            ${maxed ? 'MAXED TIER 5' : `UPGRADE (${cost} CR)`}
           </button>
         </div>
       `;
     }).join('');
 
     upgBox.querySelectorAll('[data-buy-upg]').forEach((btn) => {
-      btn.addEventListener('mouseenter', () => audio.playTacticalClick(false));
+      btn.addEventListener('mouseenter', () => audio.playHoverTick());
       btn.addEventListener('click', () => {
         audio.unlock();
         if (purchaseUpgrade(btn.dataset.buyUpg)) refreshDrydockUI();
       });
     });
 
-    document.getElementById('contract-list').innerHTML = STATE.contracts.map((c) => {
+    const contractCards = STATE.contracts.map((c, idx) => {
       const pctC = Math.min(100, Math.round((c.progress / c.target) * 100));
       return `
-        <div class="contract-card">
+        <div class="contract-card" style="--stagger:${idx};">
           <div class="contract-head"><span>${c.title}</span><span style="color:var(--amber);">+${c.reward} CR</span></div>
           <div class="contract-desc">${c.desc}</div>
           <div class="stat-row" style="font-size:10px;"><span>PROGRESS</span><span>${c.progress} / ${c.target}</span></div>
           <div class="bar-wrap" style="margin-bottom:0;"><div class="bar-fill" style="width:${pctC}%; background:var(--amber);"></div></div>
         </div>
       `;
-    }).join('');
+    });
+    contractCards.push(`
+      <div class="contract-card" style="border-left-color:#00F5D4;">
+        <div class="contract-head"><span>ORION CHRONICLE // LOG SEGMENT ${Math.max(1, built)}/12</span><span style="color:#00F5D4;">ARCHIVE</span></div>
+        <div class="contract-desc">
+          ${built >= 8
+            ? 'STAR-FORGE Phase-2 harmonic conduit online (+25% Refinery yield unlocked). Deep trench Magnetar oscillations stabilizing.'
+            : (built >= 1
+              ? 'Orbital Ring foundation locked. Continue delivering Titanium, Helium-3, and Aether Crystals from outlying hazards.'
+              : 'ORION Core operating on emergency backup (23%). Harvest Sector 00 resources to initiate Star-Forge reconstruction.')}
+        </div>
+      </div>
+    `);
+    document.getElementById('contract-list').innerHTML = contractCards.join('');
+    const bayLbl = document.getElementById('drydock-bay-lbl');
+    if (bayLbl) {
+      const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
+      bayLbl.textContent = `LIVE BAY FEED // ${cls.short} • RING ${built}/${CONFIG.world.starForgeSegments}`;
+    }
   }
 
   function setDrydockTab(tab) {
@@ -423,6 +447,8 @@ export function createUIManager({ world, audio, flight }) {
     advanceOnboardingStep(4);
     setDrydockTab(tab);
     refreshDrydockUI();
+    dom.toast.style.opacity = '0';
+    dom.hud.classList.add('hud-hidden');
     dom.overlayDrydock.classList.remove('hidden');
     flight.exitSafePointerLock();
   }
@@ -432,8 +458,10 @@ export function createUIManager({ world, audio, flight }) {
     STATE.drydockOpen = false;
     STATE.dockAutoSuppressed = true;
     dom.overlayDrydock.classList.add('hidden');
+    world.restoreCockpitCamera?.();
     if (!STATE.paused && dom.overlayMenu.classList.contains('hidden')) {
       STATE.playing = true;
+      dom.hud.classList.remove('hud-hidden');
       renderOnboardingTip();
       flight.requestSafePointerLock();
     }
@@ -935,20 +963,43 @@ export function createUIManager({ world, audio, flight }) {
     document.getElementById('val-pos').textContent = `${Math.round(shipGroup.position.x)}, ${Math.round(shipGroup.position.y)}, ${Math.round(shipGroup.position.z)}`;
     document.getElementById('val-hull').textContent = `${Math.round(STATE.hull)} / ${STATE.maxHull}`;
     document.getElementById('bar-hull').style.width = `${(STATE.hull / STATE.maxHull) * 100}%`;
-    const ePct = (STATE.energy / STATE.maxEnergy) * 100;
-    document.getElementById('val-energy').textContent = `${Math.round(ePct)}%`;
-    document.getElementById('bar-energy').style.width = `${ePct}%`;
+
+    // Animated digit roll-up for Credits counter
+    if (Math.abs(STATE.credits - displayedCredits) > 0.4) {
+      displayedCredits += (STATE.credits - displayedCredits) * Math.min(1, dt * 10);
+      document.getElementById('val-credits').textContent = `${Math.round(displayedCredits).toLocaleString()} CR`;
+    } else if (displayedCredits !== STATE.credits) {
+      displayedCredits = STATE.credits;
+      document.getElementById('val-credits').textContent = `${STATE.credits.toLocaleString()} CR`;
+    }
+
+    // Curved Center-Flank Arcs: Reactor Capacitor % (Left) & Thermal Heat % (Right)
+    const eFrac = Math.max(0, Math.min(1, STATE.energy / Math.max(1, STATE.maxEnergy)));
+    const ePct = eFrac * 100;
+    const capValEl = document.getElementById('val-energy');
+    const capArcEl = document.getElementById('arc-cap-path');
+    capValEl.textContent = `${Math.round(ePct)}%`;
+    capValEl.style.color = ePct < 30 ? '#FCA311' : '#00F5D4';
+    if (capArcEl) {
+      capArcEl.style.strokeDashoffset = (ARC_FLANK_LEN * (1 - eFrac)).toFixed(2);
+      capArcEl.classList.toggle('low-cap', ePct < 30);
+    }
 
     const heatPct = Math.max(0, Math.min(100, STATE.heat || 0));
+    const heatFrac = heatPct / 100;
     const heatValEl = document.getElementById('val-heat');
-    const heatBarEl = document.getElementById('bar-heat');
+    const heatArcEl = document.getElementById('arc-heat-path');
+    const ventAlertEl = document.getElementById('arc-vent-alert');
     const ventEl = document.getElementById('val-vent-state');
     heatValEl.textContent = STATE.thermalLockout ? `VENT ${STATE.thermalLockoutTimer.toFixed(1)}S` : `${Math.round(heatPct)}%`;
     heatValEl.style.color = STATE.thermalLockout ? '#FF2A54' : (heatPct > 85 ? '#FCA311' : '#FFFFFF');
-    heatBarEl.style.width = `${heatPct}%`;
-    heatBarEl.classList.toggle('hot', STATE.thermalLockout || heatPct > 85);
+    if (heatArcEl) {
+      heatArcEl.style.strokeDashoffset = (ARC_FLANK_LEN * (1 - heatFrac)).toFixed(2);
+      heatArcEl.classList.toggle('hot', STATE.thermalLockout || heatPct > 85);
+    }
+    if (ventAlertEl) ventAlertEl.classList.toggle('active', Boolean(STATE.thermalLockout));
     ventEl.textContent = STATE.thermalLockout ? 'LOCKED' : (heatPct > 85 ? 'WARN' : 'NOMINAL');
-    ventEl.style.color = STATE.thermalLockout ? '#FF2A54' : (heatPct > 85 ? '#FCA311' : '#FCA311');
+    ventEl.style.color = STATE.thermalLockout ? '#FF2A54' : '#FCA311';
 
     const faEl = document.getElementById('val-fa');
     faEl.textContent = STATE.flightAssist ? 'FA-ON' : 'FA-OFF';
@@ -956,6 +1007,7 @@ export function createUIManager({ world, audio, flight }) {
 
     const dockClrEl = document.getElementById('val-dock-clearance');
     const forgeBannerEl = document.getElementById('forge-status');
+    const dockPromptEl = document.getElementById('dock-prompt-pill');
     const inDockRange = dForge <= CONFIG.world.dockMaxRange;
     const dockVelOk = curSpd < CONFIG.world.dockMaxSpeed;
     if (inDockRange && dockVelOk) {
@@ -971,29 +1023,58 @@ export function createUIManager({ world, audio, flight }) {
       dockClrEl.style.color = '#9aa7bd';
       forgeBannerEl.textContent = `APPROACH <${CONFIG.world.dockMaxRange}M & <${CONFIG.world.dockMaxSpeed} u/s TO DOCK [B]`;
     }
+    if (dockPromptEl) {
+      dockPromptEl.classList.toggle('visible', Boolean(STATE.playing && !STATE.drydockOpen && inDockRange && dockVelOk));
+    }
 
     document.getElementById('val-boost').textContent = isBoosting ? 'BOOST' : (STATE.flightAssist ? 'CRUISE' : 'DRIFT');
     document.getElementById('hud-fps').textContent = `${STATE.fps} FPS (${STATE.avgFrameMs.toFixed(0)}ms)`;
-    const magTag = STATE.magnetarCycle?.phase === 'CALM' ? 'MAGNETAR CALM 2X' : 'MAGNETAR SURGE';
+    const magTag = STATE.magnetarCycle?.phase === 'CALM' ? 'ABYSSAL MAGNETAR TRENCH • CALM 2X' : 'ABYSSAL MAGNETAR TRENCH • SURGE';
     const zoneLabel = inShip
-      ? 'DERELICT HULL'
+      ? 'LEVIATHAN DERELICT GRAVEYARD // HULL'
       : (STATE.currentRegion === 'KELP_NEBULA'
-        ? 'KELP NEBULA'
+        ? 'CRYSTALLINE KELP NEBULA'
         : (STATE.currentRegion === 'MAGNETAR_TRENCH'
           ? magTag
           : (STATE.currentRegion === 'DERELICT_GRAVEYARD'
-            ? 'GRAVEYARD'
-            : (dForge < 95 ? 'STAR-FORGE' : 'OPEN SPACE'))));
+            ? 'LEVIATHAN DERELICT GRAVEYARD'
+            : (dForge < 95 ? 'CENTRAL ORBITAL STATION' : 'SHALLOW ASTEROID BELT'))));
     document.getElementById('val-zone').textContent = zoneLabel;
 
-    if (bestAst) {
+    // Mining beam lock-on ring + distance attenuation efficiency readout
+    const lockRingEl = document.getElementById('mining-lock-ring');
+    const lockArcEl = document.getElementById('mining-lock-arc');
+    const effTagEl = document.getElementById('mining-eff-tag');
+    const maxLaserReach = 65 + 10 * STATE.upgrades.laser + 55;
+    if (bestAst && bestDist <= maxLaserReach) {
+      const atten = computeMiningDistanceAttenuation(bestDist, STATE.upgrades.laser);
+      const effPct = Math.round(atten * 100);
+      if (lockRingEl) lockRingEl.classList.add('active');
+      if (lockArcEl) {
+        lockArcEl.style.strokeDashoffset = (LOCK_RING_LEN * (1 - atten)).toFixed(1);
+        lockArcEl.style.stroke = effPct < 100 ? '#FCA311' : '#00F5D4';
+      }
+      if (effTagEl) {
+        effTagEl.classList.add('active');
+        effTagEl.textContent = `EFF ${effPct}% • ${Math.round(bestDist)}M`;
+        effTagEl.style.color = effPct < 100 ? '#FCA311' : '#00F5D4';
+        effTagEl.style.borderColor = effPct < 100 ? 'rgba(252,163,17,0.55)' : 'rgba(0,245,212,0.55)';
+      }
       document.getElementById('target-name').textContent = `${MINERAL_TYPES[bestAst.mineralType].name.toUpperCase()} VEIN`;
       document.getElementById('target-dist').textContent = `${Math.round(bestDist)} m`;
-      document.getElementById('target-sub').textContent = `Purity: ${Math.max(0, Math.round((bestAst.ore / bestAst.maxOre) * 100))}% • Hold [F] or LMB`;
+      document.getElementById('target-sub').textContent = `Purity: ${Math.max(0, Math.round((bestAst.ore / bestAst.maxOre) * 100))}% • Eff ${effPct}% • Hold [F]/LMB`;
     } else {
-      document.getElementById('target-name').textContent = dForge < 110 ? 'STAR-FORGE ORBITAL RING' : 'NO LOCK';
-      document.getElementById('target-dist').textContent = dForge < 110 ? `${Math.round(dForge)} m` : '-- m';
-      document.getElementById('target-sub').textContent = 'Hold [F] or LMB to mine • [TAB] Sonar Scan';
+      if (lockRingEl) lockRingEl.classList.remove('active');
+      if (effTagEl) effTagEl.classList.remove('active');
+      if (bestAst) {
+        document.getElementById('target-name').textContent = `${MINERAL_TYPES[bestAst.mineralType].name.toUpperCase()} VEIN`;
+        document.getElementById('target-dist').textContent = `${Math.round(bestDist)} m`;
+        document.getElementById('target-sub').textContent = `Out of beam range (${maxLaserReach}m) • Close distance`;
+      } else {
+        document.getElementById('target-name').textContent = dForge < 110 ? 'STAR-FORGE ORBITAL RING' : 'NO LOCK';
+        document.getElementById('target-dist').textContent = dForge < 110 ? `${Math.round(dForge)} m` : '-- m';
+        document.getElementById('target-sub').textContent = 'Hold [F] or LMB to mine • [TAB] Sonar Scan';
+      }
     }
 
     if (curSpd > 1.2) {
@@ -1030,14 +1111,20 @@ export function createUIManager({ world, audio, flight }) {
       syncShipClassUI();
       updateHudCargoAndForge();
     } else if (type === 'segmentBuilt') {
+      audio.playSegmentLockResonance();
       audio.playMegastructureSwell();
     } else if (type === 'forgeContribution') {
       world.spawnForgeSparks(payload.typeIndex, payload.all ? 22 : 18);
-      if (payload.all) audio.playMegastructureSwell();
+      if (payload.all) {
+        audio.playSegmentLockResonance();
+        audio.playMegastructureSwell();
+      } else {
+        audio.playPurchaseChime();
+      }
     } else if (type === 'contractComplete') {
       audio.playContractChime();
     } else if (type === 'purchase') {
-      audio.playTacticalClick(true);
+      audio.playPurchaseChime();
     } else if (type === 'toast') {
       showToast(payload.message);
     } else if (type === 'onboarding') {
@@ -1228,10 +1315,15 @@ export function createUIManager({ world, audio, flight }) {
   });
 
   document.querySelectorAll('button').forEach((btn) => {
-    btn.addEventListener('mouseenter', () => audio.playTacticalClick(false));
+    btn.addEventListener('mouseenter', () => audio.playHoverTick());
   });
 
   document.getElementById('btn-hud-audio').addEventListener('click', toggleAudioMute);
+  document.getElementById('btn-hud-telemetry')?.addEventListener('click', () => {
+    audio.unlock();
+    audio.playSelectionTick(true);
+    onToggleTelemetry?.();
+  });
   document.getElementById('btn-menu-audio').addEventListener('click', toggleAudioMute);
   document.getElementById('btn-pause-reduced-motion').addEventListener('click', () => {
     audio.unlock();

@@ -469,6 +469,64 @@ export class ProceduralAudioEngine {
     });
   }
 
+  // 5c. Crisp drydock purchase confirmation chime & heavy mechanical Star-Forge segment lock resonance
+  playPurchaseChime() {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [880, 1174.66, 1567.98].forEach((freq, idx) => {
+      const t = now + idx * 0.045;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = idx === 2 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(idx === 2 ? 0.13 : 0.09, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.24);
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(t);
+      osc.stop(t + 0.26);
+    });
+  }
+
+  playSegmentLockResonance() {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    // Deep hydraulic clamp lock thud
+    const sub = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(98, now);
+    sub.frequency.exponentialRampToValueAtTime(36, now + 0.42);
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.26, now + 0.015);
+    subGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.5);
+    sub.connect(subGain);
+    subGain.connect(this.sfxBus);
+    sub.start(now);
+    sub.stop(now + 0.54);
+
+    // Metallic structural lock resonance harmonic
+    const chime = this.ctx.createOscillator();
+    const bp = this.ctx.createBiquadFilter();
+    const cGain = this.ctx.createGain();
+    chime.type = 'sawtooth';
+    chime.frequency.setValueAtTime(196, now + 0.06);
+    chime.frequency.exponentialRampToValueAtTime(293.66, now + 0.35);
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(640, now);
+    bp.Q.value = 3.4;
+    cGain.gain.setValueAtTime(0.001, now + 0.06);
+    cGain.gain.linearRampToValueAtTime(0.14, now + 0.1);
+    cGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.72);
+    chime.connect(bp);
+    bp.connect(cGain);
+    cGain.connect(this.sfxBus);
+    chime.start(now + 0.06);
+    chime.stop(now + 0.75);
+  }
+
   playContractChime() {
     if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
     const now = this.ctx.currentTime;
