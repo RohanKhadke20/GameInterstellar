@@ -126,10 +126,9 @@ export function createUIManager({ world, audio, flight }) {
     dom.hud.classList.remove('hud-hidden');
     dom.hud.classList.add('hud-dockside');
 
-    // Trigger laser sweep & staggered dock reveal on next frame
-    scheduleRaf(() => {
-      dom.overlayMenu.classList.add('dock-sweeping', 'dock-deployed');
-    });
+    // Trigger laser sweep & staggered dock reveal reliably
+    void dom.overlayMenu.offsetWidth;
+    dom.overlayMenu.classList.add('dock-sweeping', 'dock-deployed');
     scheduleTimer(() => {
       dom.overlayMenu.classList.remove('dock-sweeping');
     }, 760);

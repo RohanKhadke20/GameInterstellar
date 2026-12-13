@@ -619,7 +619,7 @@
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
       clip-path: polygon(0 0, calc(100% - 17px) 0, 100% 17px, 100% 100%, 17px 100%, 0 calc(100% - 17px));
-      padding: 16px 18px 18px;
+      padding: 12px 15px 13px;
       text-align: left;
       scrollbar-width: thin;
       scrollbar-color: rgba(252, 163, 17, 0.45) rgba(0, 0, 0, 0.4);
@@ -660,19 +660,43 @@
     }
 
     .dock-rail-inner .brand-title {
-      font-size: 21px;
+      font-size: 19px;
       letter-spacing: 0.12em;
-      margin: 0 0 4px;
+      margin: 0 0 3px;
     }
     .dock-rail-inner .brand-sub {
-      font-size: 9px;
-      letter-spacing: 0.2em;
+      font-size: 8.5px;
+      letter-spacing: 0.18em;
     }
     .dock-rail-inner .brand-desc {
-      font-size: 10.5px;
-      line-height: 1.42;
-      margin: 0 0 10px;
+      font-size: 10px;
+      line-height: 1.35;
+      margin: 0 0 8px;
       max-width: none;
+    }
+    .dock-rail-inner .pilot-panel {
+      padding: 8px 10px;
+      margin-bottom: 8px;
+    }
+    .dock-rail-inner .pilot-meta-row {
+      margin-top: 6px;
+      padding-top: 5px;
+    }
+    .dock-rail-inner .ship-selector-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 5px;
+      margin-bottom: 8px;
+      text-align: left;
+    }
+    .dock-rail-inner .ship-card {
+      padding: 6px 9px;
+    }
+    .dock-rail-inner .ship-card-perk {
+      margin-bottom: 4px;
+    }
+    .dock-rail-inner .ship-stat {
+      margin: 2px 0;
     }
 
     .dock-viewport-stage {
@@ -845,13 +869,6 @@
     }
     .pilot-chip.active { border-color: var(--amber); color: var(--amber); }
 
-    .dock-rail-inner .ship-selector-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 7px;
-      margin-bottom: 10px;
-      text-align: left;
-    }
     .ship-selector-grid {
       display: grid;
       grid-template-columns: repeat(3, 1fr);

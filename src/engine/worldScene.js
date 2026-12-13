@@ -1605,7 +1605,7 @@ export function createWorldScene(canvas) {
     // Frustum culling + distance-based LOD matrix updates for instanced asteroids
     camera.updateMatrixWorld();
     SCRATCH.projScreenMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    SCRATCH.frustum.setFromMatrix(SCRATCH.projScreenMat);
+    SCRATCH.frustum.setFromProjectionMatrix(SCRATCH.projScreenMat);
     const lodDistSq = 280 * 280;
 
     for (let v = 0; v < VARIANTS; v++) {
