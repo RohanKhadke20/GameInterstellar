@@ -1,11 +1,13 @@
 import {
+  CONFIG,
   SHIP_CLASSES,
   STATE,
   SCRATCH,
   recomputeProgression,
   advanceOnboardingStep,
   advanceContract,
-  useRepairKit
+  useRepairKit,
+  emitStateChange
 } from './state/gameState.js';
 import { audioEngine } from './audio/audioEngine.js';
 import { createWorldScene } from './engine/worldScene.js';
@@ -32,8 +34,14 @@ ui = createUIManager({
 });
 
 function handleSonarTrigger() {
+  if (STATE.sonarCooldown > 0) return;
+  if (STATE.energy < CONFIG.world.sonarCost) {
+    emitStateChange('toast', { message: `INSUFFICIENT CAPACITOR (${CONFIG.world.sonarCost} REQ)` });
+    return;
+  }
   const contacts = world.triggerSonarWave();
   if (!contacts) return;
+  STATE.energy = Math.max(0, STATE.energy - CONFIG.world.sonarCost);
   audioEngine.playSonarPing();
   ui.updateSonarList(contacts);
 }
@@ -44,8 +52,27 @@ flight.attachInputs({
   onSonar: handleSonarTrigger,
   onEscape: () => ui.handleEscape(),
   onToggleDrydock: () => {
-    if (STATE.drydockOpen) ui.closeDrydock();
-    else if (STATE.playing) ui.openDrydock('refinery');
+    if (STATE.drydockOpen) {
+      ui.closeDrydock();
+      return;
+    }
+    if (!STATE.playing) return;
+    const dForge = world.shipGroup.position.distanceTo(CONFIG.world.starForgePos);
+    const curSpd = STATE.velocity.length();
+    if (dForge > CONFIG.world.dockMaxRange) {
+      emitStateChange('toast', { message: `DOCKING DENIED: APPROACH WITHIN ${CONFIG.world.dockMaxRange}M (${Math.round(dForge)}M)` });
+      return;
+    }
+    if (curSpd >= CONFIG.world.dockMaxSpeed) {
+      emitStateChange('toast', { message: `DOCKING DENIED: REDUCE SPEED < ${CONFIG.world.dockMaxSpeed} u/s (${curSpd.toFixed(1)})` });
+      return;
+    }
+    ui.openDrydock('refinery');
+  },
+  onToggleFlightAssist: () => {
+    STATE.flightAssist = !STATE.flightAssist;
+    audioEngine.playSelectionTick(STATE.flightAssist);
+    emitStateChange('toast', { message: STATE.flightAssist ? 'FLIGHT ASSIST: ON' : 'FLIGHT ASSIST: OFF (NEWTONIAN DRIFT)' });
   },
   onRepairKit: () => useRepairKit(),
   onToggleAudio: () => ui.toggleAudioMute(),
@@ -107,6 +134,7 @@ function tick(now) {
 
   const wantsMining =
     STATE.playing &&
+    !STATE.thermalLockout &&
     (STATE.miningActive || STATE.keys['KeyF'] || STATE.touch.mine) &&
     STATE.energy > 1.5;
 
@@ -117,16 +145,17 @@ function tick(now) {
   });
 
   if (dForge > 54) STATE.dockAutoSuppressed = false;
-  if (STATE.playing && dForge < 44 && !STATE.drydockOpen && !STATE.dockAutoSuppressed) {
+  if (STATE.playing && dForge <= CONFIG.world.dockMaxRange && curSpd < CONFIG.world.dockMaxSpeed && !STATE.drydockOpen && !STATE.dockAutoSuppressed) {
     ui.openDrydock('refinery');
   }
   if (inShip && STATE.playing) {
     advanceContract('wreck', 1);
   }
 
+  const launchBoostAudio = phase === 'LAUNCH_TRANSITION';
   audioEngine.updateContinuous(
-    Math.min(1, curSpd / Math.max(1, maxSpd)),
-    isBoosting,
+    launchBoostAudio ? 0.85 : Math.min(1, curSpd / Math.max(1, maxSpd)),
+    isBoosting || launchBoostAudio,
     wantsMining,
     extracting
   );

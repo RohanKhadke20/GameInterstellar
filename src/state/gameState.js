@@ -21,7 +21,18 @@ export const CONFIG = {
     starForgeSegments: 12,
     pointsPerSegment: 10,
     megashipPos: new THREE.Vector3(-48, 18, -305),
-    megashipHalfLen: 220
+    megashipHalfLen: 220,
+    kelpNebulaPos: new THREE.Vector3(240, 20, -210),
+    kelpNebulaRadius: 165,
+    graveyardPos: new THREE.Vector3(-48, 18, -305),
+    graveyardRadius: 245,
+    magnetarPos: new THREE.Vector3(-280, -35, -360),
+    magnetarRadius: 185,
+    magnetarK: 24000,
+    dockingBayPos: new THREE.Vector3(30, 4, -76),
+    dockMaxRange: 45,
+    dockMaxSpeed: 12,
+    sonarCost: 20
   },
   physics: {
     shipRadius: 2.6,
@@ -29,7 +40,9 @@ export const CONFIG = {
     angularDrag: 7.4,
     mouseSensitivity: 0.0023,
     baseFov: 70,
-    boostFov: 88
+    boostFov: 88,
+    restitution: 0.45,
+    damageVelThreshold: 8
   },
   qualityPresets: {
     high:   { maxDpr: 2.0, dust: 4800, clouds: 54, rays: 14, octaves: 4, bloom: true,  bloomStrength: 0.40, shadows: true,  label: 'HIGH' },
@@ -45,9 +58,9 @@ export const CONFIG = {
 };
 
 export const SHIP_CLASSES = {
-  vanguard: { name: 'Vanguard Scout',      short: 'VANGUARD', baseSpeed: 45, boostSpeed: 84, accel: 52, drag: 1.48, rollAccel: 5.4, baseCargo: 120, baseHull: 100, armorMult: 0.95, scannerBonus: 55, laserMult: 1.0,  boostDrain: 17, accentHex: 0x00F5D4 },
-  titan:    { name: 'Titan Hauler',        short: 'TITAN',    baseSpeed: 28, boostSpeed: 56, accel: 34, drag: 1.72, rollAccel: 4.2, baseCargo: 350, baseHull: 220, armorMult: 0.62, scannerBonus: 0,  laserMult: 1.35, boostDrain: 19, accentHex: 0xFCA311 },
-  specter:  { name: 'Specter Interceptor', short: 'SPECTER',  baseSpeed: 52, boostSpeed: 98, accel: 64, drag: 1.32, rollAccel: 6.8, baseCargo: 80,  baseHull: 130, armorMult: 1.05, scannerBonus: 20, laserMult: 1.05, boostDrain: 12, accentHex: 0xFFFFFF }
+  vanguard: { name: 'Vanguard Scout',      short: 'VANGUARD', hullMass: 10, baseSpeed: 45, boostSpeed: 84, accel: 52, drag: 1.48, rollAccel: 5.4, baseCargo: 120, baseHull: 100, armorMult: 0.95, scannerBonus: 55, laserMult: 1.0,  boostDrain: 17, accentHex: 0x00F5D4 },
+  titan:    { name: 'Titan Hauler',        short: 'TITAN',    hullMass: 28, baseSpeed: 28, boostSpeed: 56, accel: 34, drag: 1.72, rollAccel: 4.2, baseCargo: 350, baseHull: 220, armorMult: 0.62, scannerBonus: 0,  laserMult: 1.35, boostDrain: 19, accentHex: 0xFCA311 },
+  specter:  { name: 'Specter Interceptor', short: 'SPECTER',  hullMass: 8,  baseSpeed: 52, boostSpeed: 98, accel: 64, drag: 1.32, rollAccel: 6.8, baseCargo: 80,  baseHull: 130, armorMult: 1.05, scannerBonus: 20, laserMult: 1.05, boostDrain: 12, accentHex: 0xFFFFFF }
 };
 
 export const MINERAL_TYPES = [
@@ -172,7 +185,16 @@ export const STATE = {
   maxHull: 100,
   energy: 100,
   maxEnergy: 100,
-  energyRegen: 18,
+  energyRegen: 14,
+  heat: 0,
+  thermalLockout: false,
+  thermalLockoutTimer: 0,
+  thermalWarned: false,
+  flightAssist: true,
+  currentMass: 10,
+  currentRegion: 'OPEN_SPACE',
+  dockingVisits: 0,
+  marketRates: [1, 1, 1],
   cargo: initProf?.cargo ? [...initProf.cargo] : [0, 0, 0],
   deposited: initProf?.deposited ? [...initProf.deposited] : [0, 0, 0],
   credits: typeof initProf?.credits === 'number' ? initProf.credits : 0,
@@ -289,6 +311,98 @@ export function getCargoTotal(cargo = STATE.cargo) {
   return getCargoWeight(cargo);
 }
 
+export function computeShipMass(shipClassKey = STATE.shipClass, cargo = STATE.cargo) {
+  const cls = SHIP_CLASSES[shipClassKey] || SHIP_CLASSES.vanguard;
+  const hullMass = cls.hullMass || 10;
+  return Number((hullMass + getCargoWeight(cargo) * 0.25).toFixed(4));
+}
+
+export function computeCollisionDamage(vRel, hullLevel = 1) {
+  if (vRel <= CONFIG.physics.damageVelThreshold) return 0;
+  const mitigation = Math.max(0.1, 1 - 0.1 * hullLevel);
+  return Math.round(0.65 * Math.pow(vRel - CONFIG.physics.damageVelThreshold, 1.4) * mitigation);
+}
+
+export function applyEmergencyRecoveryPenalty(cargo = STATE.cargo) {
+  const lost = [0, 0, 0];
+  const remaining = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const qty = Math.max(0, Math.floor(cargo[i] || 0));
+    const forfeited = Math.round(qty * 0.35);
+    lost[i] = forfeited;
+    remaining[i] = Math.max(0, qty - forfeited);
+  }
+  return { lost, remaining };
+}
+
+export function computeThermalStep({ heat = 0, thermalLockout = false, thermalLockoutTimer = 0, heatRate = 0, dt = 0 }) {
+  const prevHeat = Math.max(0, Math.min(100, heat));
+  let nextLockout = Boolean(thermalLockout);
+  let nextTimer = Math.max(0, thermalLockoutTimer - dt);
+  const effectiveRate = nextLockout ? -18.0 : heatRate;
+  let nextHeat = Math.max(0, Math.min(100, prevHeat + effectiveRate * dt));
+  let triggeredLockout = false;
+
+  if (!nextLockout && nextHeat >= 100) {
+    nextHeat = 100;
+    nextLockout = true;
+    nextTimer = 3.0;
+    triggeredLockout = true;
+  } else if (nextLockout && nextTimer <= 0 && nextHeat < 50) {
+    nextLockout = false;
+    nextTimer = 0;
+  }
+
+  const crossedWarning = prevHeat <= 85 && nextHeat > 85;
+  return {
+    heat: Number(nextHeat.toFixed(4)),
+    thermalLockout: nextLockout,
+    thermalLockoutTimer: Number(nextTimer.toFixed(4)),
+    crossedWarning,
+    triggeredLockout
+  };
+}
+
+export function computeMiningDistanceAttenuation(dist, miningLevel = 1) {
+  const optimalRange = 65 + 10 * miningLevel;
+  if (dist <= optimalRange) return 1.0;
+  const falloffSpan = 55;
+  return Math.max(0, Number((1 - (dist - optimalRange) / falloffSpan).toFixed(4)));
+}
+
+export function computeMiningYieldPerSec(baseRate, shipMiningMult, miningLevel, dist) {
+  const atten = computeMiningDistanceAttenuation(dist, miningLevel);
+  return baseRate * shipMiningMult * (1 + 0.25 * (miningLevel - 1)) * atten;
+}
+
+export function computeMagnetarShearForce(dist, kMag = CONFIG.world.magnetarK) {
+  return kMag / (dist * dist + 25);
+}
+
+export function computeMagnetarHullDrain(hullLevel = 1) {
+  return 4.5 * Math.max(0.1, 1 - 0.12 * hullLevel);
+}
+
+export function computeMarketRates(visitIndex = 0) {
+  if (visitIndex <= 0) return [1, 1, 1];
+  return [0, 1, 2].map((idx) => Number((1 + 0.10 * Math.sin(visitIndex * 1.618 + idx * 2.094)).toFixed(4)));
+}
+
+export function advanceStationMarket() {
+  STATE.dockingVisits = (STATE.dockingVisits || 0) + 1;
+  STATE.marketRates = computeMarketRates(STATE.dockingVisits);
+  return STATE.marketRates;
+}
+
+export function detectSectorRegion(pos) {
+  if (!pos) return 'OPEN_SPACE';
+  if (pos.distanceTo(CONFIG.world.magnetarPos) <= CONFIG.world.magnetarRadius) return 'MAGNETAR_TRENCH';
+  if (pos.distanceTo(CONFIG.world.kelpNebulaPos) <= CONFIG.world.kelpNebulaRadius) return 'KELP_NEBULA';
+  if (pos.distanceTo(CONFIG.world.starForgePos) <= 95) return 'STAR_FORGE';
+  if (pos.distanceTo(CONFIG.world.graveyardPos) <= CONFIG.world.graveyardRadius) return 'DERELICT_GRAVEYARD';
+  return 'OPEN_SPACE';
+}
+
 export function addCargo(typeIndex, amount = 1) {
   const mineral = MINERAL_TYPES[typeIndex];
   const req = Math.floor(amount);
@@ -300,7 +414,10 @@ export function addCargo(typeIndex, amount = 1) {
   const remaining = Math.max(0, STATE.cargoCapacity - usedBefore);
   const maxAddable = Math.floor((remaining + 1e-9) / mineral.cargoWeight);
   const added = Math.max(0, Math.min(req, maxAddable));
-  if (added > 0) STATE.cargo[typeIndex] += added;
+  if (added > 0) {
+    STATE.cargo[typeIndex] += added;
+    STATE.currentMass = computeShipMass();
+  }
   const usedAfter = getCargoWeight();
   return {
     added,
@@ -339,8 +456,17 @@ export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   STATE.tourCompleted = false;
   STATE.tourStep = 0;
   STATE.contracts = generateContracts(0);
+  STATE.heat = 0;
+  STATE.thermalLockout = false;
+  STATE.thermalLockoutTimer = 0;
+  STATE.thermalWarned = false;
+  STATE.flightAssist = true;
+  STATE.dockingVisits = 0;
+  STATE.marketRates = [1, 1, 1];
+  STATE.currentRegion = 'OPEN_SPACE';
   recomputeProgression(false);
   STATE.hull = STATE.maxHull;
+  STATE.energy = STATE.maxEnergy;
 }
 
 export function getMaxForgePoints() {
@@ -400,7 +526,8 @@ export function recomputeProgression(announce = false) {
   STATE.cargoCapacity = cls.baseCargo + (u.cargo - 1) * 60 + constructed * 6;
   STATE.scannerRange = 260 + cls.scannerBonus + (u.sonar - 1) * 75 + Math.floor((constructed + 1) / 2) * 40;
   STATE.maxEnergy = 100 + constructed * 12 + (u.thrust - 1) * 10;
-  STATE.energyRegen = 18 + constructed * 2.5 + (u.laser - 1) * 2;
+  STATE.energyRegen = 14 + constructed * 1.8 + (u.thrust - 1) * 2.2;
+  STATE.currentMass = computeShipMass(STATE.shipClass, STATE.cargo);
 
   emitStateChange('progression', { constructed, prevBuilt, announce });
 
@@ -515,10 +642,12 @@ export function resetPilotProfile(callsignRaw) {
 export function sellMineral(typeIndex) {
   if (STATE.cargo[typeIndex] <= 0) return 0;
   const bonus = getRefineryBonusMultiplier();
+  const market = STATE.marketRates?.[typeIndex] ?? 1;
   const baseEarned = STATE.cargo[typeIndex] * MINERAL_TYPES[typeIndex].creditValue;
-  const earned = Math.round(baseEarned * bonus);
+  const earned = Math.round(baseEarned * market * bonus);
   STATE.credits += earned;
   STATE.cargo[typeIndex] = 0;
+  STATE.currentMass = computeShipMass();
   persistProfiles();
   emitStateChange('purchase', { kind: 'sell' });
   emitStateChange('hudUpdate');
@@ -530,12 +659,14 @@ export function sellAllMinerals() {
   const bonus = getRefineryBonusMultiplier();
   let baseEarned = 0;
   for (let t = 0; t < 3; t++) {
-    baseEarned += STATE.cargo[t] * MINERAL_TYPES[t].creditValue;
+    const market = STATE.marketRates?.[t] ?? 1;
+    baseEarned += STATE.cargo[t] * MINERAL_TYPES[t].creditValue * market;
     STATE.cargo[t] = 0;
   }
   const earned = Math.round(baseEarned * bonus);
   if (earned > 0) {
     STATE.credits += earned;
+    STATE.currentMass = computeShipMass();
     persistProfiles();
     emitStateChange('contractComplete', { kind: 'sellAll' });
     emitStateChange('hudUpdate');
@@ -651,6 +782,29 @@ export function buildStarForgeSegment() {
   recomputeProgression(true);
   persistProfiles();
   return { built: true, segment: nextSeg, tier: req.tier, requirement: req };
+}
+
+export function executeEmergencyRecovery() {
+  const { lost, remaining } = applyEmergencyRecoveryPenalty(STATE.cargo);
+  STATE.cargo = remaining;
+  STATE.hull = STATE.maxHull;
+  STATE.energy = STATE.maxEnergy;
+  STATE.heat = 0;
+  STATE.thermalLockout = false;
+  STATE.thermalLockoutTimer = 0;
+  STATE.thermalWarned = false;
+  STATE.velocity.set(0, 0, 0);
+  STATE.angVel.set(0, 0, 0);
+  STATE.currentMass = computeShipMass();
+  persistProfiles();
+  emitStateChange('hudUpdate');
+  const lostCount = lost[0] + lost[1] + lost[2];
+  emitStateChange('toast', {
+    message: lostCount > 0
+      ? `ESCAPE POD RECOVERY TO STAR-FORGE (-${lostCount} UNBANKED CARGO)`
+      : 'EMERGENCY ESCAPE POD RECOVERY TO STAR-FORGE BAY'
+  });
+  return { lost, remaining };
 }
 
 export function advanceOnboardingStep(expectedStep = null) {

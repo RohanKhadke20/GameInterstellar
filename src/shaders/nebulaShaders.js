@@ -112,16 +112,18 @@ export const SHADERS = {
   `,
 
   cloudFragment: /* glsl */`
-    uniform float uTime; uniform int uOctaves;
+    uniform float uTime; uniform int uOctaves; uniform float uEmergencyPulse;
     varying vec2 vUv; varying float vDist; varying vec3 vWorldPos;
     void main() {
       vec2 p = vUv - 0.5;
       float radial = smoothstep(0.5, 0.06, length(p));
       float n = fbm(vWorldPos * 0.011 + vec3(uTime * 0.02, -uTime * 0.014, 0.0), uOctaves);
       float density = radial * smoothstep(0.24, 0.86, n);
-      float alpha = density * 0.20 * smoothstep(12.0, 75.0, vDist) * (1.0 - smoothstep(420.0, 960.0, vDist));
+      float alpha = density * (0.20 + uEmergencyPulse * 0.14 * (1.0 - smoothstep(14.0, 110.0, vDist))) * smoothstep(10.0, 72.0, vDist) * (1.0 - smoothstep(420.0, 960.0, vDist));
       if (alpha < 0.003) discard;
       vec3 col = mix(vec3(0.078, 0.129, 0.239), vec3(0.988, 0.639, 0.067) * 0.55, smoothstep(0.45, 0.9, n));
+      float emergNear = uEmergencyPulse * (1.0 - smoothstep(14.0, 120.0, vDist));
+      col = mix(col, vec3(1.0, 0.165, 0.329), clamp(emergNear * 0.82, 0.0, 0.9));
       gl_FragColor = vec4(col, alpha);
     }
   `,
@@ -160,27 +162,36 @@ export const SHADERS = {
   dustVertex: /* glsl */`
     attribute vec3 aSeed;
     uniform float uTime; uniform vec3 uCamPos; uniform float uBoxSize; uniform float uPixelRatio;
-    varying float vAlpha; varying float vHue;
+    uniform float uEmergencyPulse; uniform float uWarpOffset; uniform vec3 uWarpDir; uniform float uWarpFactor;
+    varying float vAlpha; varying float vHue; varying float vEmergency;
     void main() {
       float halfBox = uBoxSize * 0.5;
-      vec3 drift = vec3(sin(uTime * 0.18 + aSeed.y) * 3.5 + uTime * 0.75, cos(uTime * 0.15 + aSeed.y * 1.3) * 2.5 - uTime * 0.22, sin(uTime * 0.12 + aSeed.y * 0.8) * 3.5);
+      vec3 drift = vec3(
+        sin(uTime * 0.18 + aSeed.y) * 3.5 + uTime * 0.75,
+        cos(uTime * 0.15 + aSeed.y * 1.3) * 2.5 - uTime * 0.22,
+        sin(uTime * 0.12 + aSeed.y * 0.8) * 3.5
+      ) + uWarpDir * uWarpOffset;
       vec3 rel = mod((position + drift) - uCamPos + halfBox, uBoxSize) - halfBox;
       vec4 mv = viewMatrix * vec4(rel + uCamPos, 1.0);
+      float camDist = max(-mv.z, 2.0);
       vAlpha = (1.0 - smoothstep(halfBox * 0.55, halfBox * 0.98, length(rel))) * (0.35 + 0.65 * aSeed.x);
       vHue = aSeed.z;
-      gl_PointSize = clamp((1.5 + aSeed.x * 3.0) * uPixelRatio * (56.0 / max(-mv.z, 4.0)), 1.0, 9.0);
+      vEmergency = uEmergencyPulse * (1.0 - smoothstep(8.0, 68.0, camDist));
+      gl_PointSize = clamp((1.5 + aSeed.x * 3.0) * (1.0 + uWarpFactor * 0.85) * uPixelRatio * (56.0 / max(-mv.z, 4.0)), 1.0, 12.0);
       gl_Position = projectionMatrix * mv;
     }
   `,
 
   dustFragment: /* glsl */`
-    varying float vAlpha; varying float vHue;
+    varying float vAlpha; varying float vHue; varying float vEmergency;
     void main() {
       float d = length(gl_PointCoord - 0.5);
       if (d > 0.5) discard;
       vec3 col = mix(vec3(0.48, 0.84, 1.0), vec3(0.90, 0.90, 0.92), smoothstep(0.2, 0.65, vHue));
       if (vHue > 0.78) col = vec3(0.99, 0.64, 0.07);
-      gl_FragColor = vec4(col, smoothstep(0.5, 0.05, d) * vAlpha * 0.82);
+      col = mix(col, vec3(1.0, 0.165, 0.329), clamp(vEmergency * 0.92, 0.0, 0.95));
+      float alpha = smoothstep(0.5, 0.05, d) * vAlpha * (0.82 + vEmergency * 0.38);
+      gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
     }
   `,
 

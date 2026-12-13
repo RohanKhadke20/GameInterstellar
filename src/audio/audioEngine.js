@@ -19,6 +19,7 @@ export class ProceduralAudioEngine {
     this.crackleGain = null;
     this.crackleFilter = null;
     this.crackleLfo = null;
+    this.cleanupTimers = new Set();
   }
 
   unlock() {
@@ -197,9 +198,11 @@ export class ProceduralAudioEngine {
 
     osc.start(now);
     osc.stop(now + 0.7);
-    setTimeout(() => {
+    const tid = setTimeout(() => {
+      this.cleanupTimers.delete(tid);
       try { delayL.disconnect(); delayR.disconnect(); panL.disconnect(); panR.disconnect(); } catch {}
     }, 2400);
+    this.cleanupTimers.add(tid);
   }
 
   // 4. Crystalline ascending chime when ore enters cargo
@@ -224,7 +227,7 @@ export class ProceduralAudioEngine {
     });
   }
 
-  // 5a. Tactical hover & purchase click feedback
+  // 5a. Tactical hover, UI selection ticks & purchase feedback
   playTacticalClick(isPurchase = false) {
     if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
     const now = this.ctx.currentTime;
@@ -239,6 +242,50 @@ export class ProceduralAudioEngine {
     gain.connect(this.sfxBus);
     osc.start(now);
     osc.stop(now + 0.12);
+  }
+
+  playSelectionTick(accent = false) {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filt = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(accent ? 1380 : 960, now);
+    osc.frequency.exponentialRampToValueAtTime(accent ? 1920 : 680, now + 0.045);
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(accent ? 1750 : 1200, now);
+    filt.Q.value = 2.2;
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(accent ? 0.12 : 0.065, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+    osc.connect(filt);
+    filt.connect(gain);
+    gain.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  }
+
+  // Beat 2: Drydock deployment sonar chime
+  playDockSonarChime() {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const tones = [523.25, 783.99, 1046.5];
+    tones.forEach((freq, idx) => {
+      const t = now + idx * 0.075;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = idx === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.985, t + 0.85);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(idx === 0 ? 0.16 : 0.08, t + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.9);
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(t);
+      osc.stop(t + 0.95);
+    });
   }
 
   // 5b. Deep harmonic chord swell when a Star-Forge Ring segment is constructed
@@ -300,6 +347,32 @@ export class ProceduralAudioEngine {
     osc.stop(now + 0.25);
   }
 
+  playThermalWarning(isLockout = false) {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = isLockout ? [880, 620, 440] : [980, 740];
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.09;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = isLockout ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(isLockout ? 0.14 : 0.10, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.18);
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(t);
+      osc.stop(t + 0.2);
+    });
+  }
+
+  playArcShock() {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    this.playStaticPulse(0.28);
+    this.playThud(0.55);
+  }
+
   // Phase 1: Low static crackle & Unknown Voice transmission cut-off
   playStaticPulse(duration = 0.48) {
     if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
@@ -353,44 +426,62 @@ export class ProceduralAudioEngine {
     });
   }
 
-  // Phase 3: 1.4s Thruster Turbine Spool-Up Harmonic on Initialize Launch
-  playLaunchSpoolUp(duration = 1.4) {
+  // Beat 3: Overdrive launch chord + thruster swell
+  playOverdriveLaunch(duration = 2.6) {
     if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
     const now = this.ctx.currentTime;
 
+    // Sub thruster turbine swell
     const turbine = this.ctx.createOscillator();
     const tFilt = this.ctx.createBiquadFilter();
     const tGain = this.ctx.createGain();
     turbine.type = 'sawtooth';
-    turbine.frequency.setValueAtTime(42, now);
-    turbine.frequency.exponentialRampToValueAtTime(148, now + duration);
+    turbine.frequency.setValueAtTime(38, now);
+    turbine.frequency.exponentialRampToValueAtTime(168, now + duration * 0.72);
+    turbine.frequency.exponentialRampToValueAtTime(64, now + duration);
     tFilt.type = 'lowpass';
-    tFilt.frequency.setValueAtTime(140, now);
-    tFilt.frequency.exponentialRampToValueAtTime(1250, now + duration * 0.85);
+    tFilt.frequency.setValueAtTime(130, now);
+    tFilt.frequency.exponentialRampToValueAtTime(1750, now + duration * 0.65);
+    tFilt.frequency.exponentialRampToValueAtTime(340, now + duration);
     tGain.gain.setValueAtTime(0.001, now);
-    tGain.gain.linearRampToValueAtTime(0.24, now + 0.25);
-    tGain.gain.exponentialRampToValueAtTime(0.02, now + duration);
+    tGain.gain.linearRampToValueAtTime(0.28, now + 0.35);
+    tGain.gain.exponentialRampToValueAtTime(0.015, now + duration);
     turbine.connect(tFilt);
     tFilt.connect(tGain);
     tGain.connect(this.thrusterBus);
     turbine.start(now);
-    turbine.stop(now + duration + 0.04);
+    turbine.stop(now + duration + 0.05);
 
-    const harm = this.ctx.createOscillator();
-    const hGain = this.ctx.createGain();
-    harm.type = 'triangle';
-    harm.frequency.setValueAtTime(196, now + 0.1);
-    harm.frequency.exponentialRampToValueAtTime(392, now + duration);
-    hGain.gain.setValueAtTime(0.001, now + 0.1);
-    hGain.gain.linearRampToValueAtTime(0.11, now + duration * 0.55);
-    hGain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
-    harm.connect(hGain);
-    hGain.connect(this.sfxBus);
-    harm.start(now + 0.1);
-    harm.stop(now + duration + 0.04);
+    // Overdrive harmonic chord swell (Csus2 / add9)
+    const chord = [65.41, 130.81, 196.0, 293.66, 392.0];
+    chord.forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const filt = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      osc.type = idx < 2 ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(freq * 0.98, now + 0.08);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.02, now + duration * 0.68);
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(220, now);
+      filt.frequency.exponentialRampToValueAtTime(2200, now + duration * 0.55);
+      gain.gain.setValueAtTime(0.001, now + 0.08);
+      gain.gain.linearRampToValueAtTime(0.075 / (idx * 0.25 + 1), now + duration * 0.38);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+      osc.connect(filt);
+      filt.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(now + 0.08);
+      osc.stop(now + duration + 0.05);
+    });
+  }
+
+  playLaunchSpoolUp(duration = 1.4) {
+    this.playOverdriveLaunch(duration);
   }
 
   dispose() {
+    for (const tid of this.cleanupTimers) clearTimeout(tid);
+    this.cleanupTimers.clear();
     if (!this.ctx) return;
     try {
       this.sawOsc?.stop();

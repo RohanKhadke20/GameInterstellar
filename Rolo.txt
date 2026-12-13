@@ -1,0 +1,45 @@
+# ROLE
+You are a Senior Creative WebGL & Three.js Systems Engineer specializing in diegetic sci-fi UI, procedural 3D camera choreography, and modular Vanilla ES/Vite browser game architecture.
+
+# TASK
+Design and implement an interactive, real-time 3D Opening Blackout & Commander Login Sequence for "ASTROLITH: The Chronicles of the Unknown Sector" across `index.html`, `src/engine/worldScene.js`, `src/ui/uiManager.js`, `src/audio/audioEngine.js`, and `src/main.js`. The sequence must transition seamlessly from an atmospheric anomaly blackout and ORION AI core reboot into a live 3D orbital ship-selection showcase outside the Central Orbital Station and broken Star-Forge Ring, culminating in a smooth camera interpolation into active 6-DOF gameplay upon clicking Launch.
+
+# CONTEXT
+- Project Architecture: Modular Vite + Three.js (^0.170.0) browser game deployed to GitHub Pages (`RohanKhadke20/GameInterstellar`) with decoupled ES modules (`src/state/gameState.js`, `src/engine/worldScene.js`, `src/engine/flightPhysics.js`, `src/shaders/nebulaShaders.js`, `src/audio/audioEngine.js`, `src/ui/uiManager.js`, `src/main.js`).
+- Narrative & Lore Dossier:
+  * The protagonist is a deep-space survey Commander paired with ORION, a damaged shipboard AI (starting at 23% structural integrity) following an electromagnetic/gravitational blackout near the Central Orbital Station and the half-built 12-segment Star-Forge Orbital Ring.
+  * Opening Dialogue Sequence:
+    - ORION (DEGRADED): "Warning... critical hull stress. Six-DOF attitude control... failing. Unknown external interference detected."
+    - UNKNOWN VOICE: "Can anyone hear me? Do not let it reach the-"
+    - ORION (REBOOTING): "Pilot identity confirmed. Welcome back, Commander. Structural integrity at 23 percent. Emergency containment holding."
+  * Selectable Ship Hulls (distinct procedural 3D meshes rendered live in the login viewport):
+    1. Vanguard Scout (sleek twin-nacelle reconnaissance hull, agile profile)
+    2. Titan Hauler (heavy industrial multi-pod ore carrier, wide cargo frame)
+    3. Specter Interceptor (angular delta-wing precision hull, high-speed profile)
+- Visual & UI Theme: High-contrast dark tactical cockpit framing using exact hex palette `#000000` (obsidian void), `#14213D` (deep steel blue), `#FCA311` (amber warning/highlight accents), `#E5E5E5` (telemetry text), and `#FFFFFF` (active headers), with CSS `env(safe-area-inset-*)` responsiveness.
+
+# REASONING
+- Pre-rendered video intros add multi-megabyte download overhead on GitHub Pages, break autoplay policies, and cannot reflect real-time ship class selection.
+- By driving the intro and login camera directly inside `worldScene.js`, the player sees their chosen 3D hull morph live against the volumetric nebula, god-rays, and 12-segment Star-Forge ring, and clicking "Launch" smoothly lerps (`THREE.Vector3.lerp` / `Quaternion.slerp`) the camera into active 6-DOF flight without loading screens or frame drops.
+- Separating the cinematic state machine (`BOOT_BLACKOUT` -> `ORION_REBOOT` -> `DOCKSIDE_ORBIT` -> `LAUNCH_TRANSITION` -> `ACTIVE_FLIGHT`) keeps `flightPhysics.js` and `gameState.js` clean and preserves existing Vitest unit tests.
+
+# OUTPUT FORMAT
+Modify only the relevant files in the workspace (`index.html`, `src/engine/worldScene.js`, `src/ui/uiManager.js`, `src/audio/audioEngine.js`, `src/main.js`) with clean, production-grade modular ES code implementing:
+1. **Phase 1 — Opening Blackout & ORION Reboot (`0.0s – 3.5s`, skippable via click/Space):**
+   - Starts on `#000000` pitch black with subtle CRT/HUD scanline flicker, red/amber emergency telemetry glitch, and typed ORION degraded diagnostic lines + Unknown Voice audio-visual static pulse (synthesized via `audioEngine.js` low static crackle and warning chime).
+   - Fades open an iris/aperture vignette into the live 3D orbital scene as ORION confirms 23% structural integrity.
+2. **Phase 2 — Live 3D Dockside Orbit & Commander Login Overlay:**
+   - Camera executes a slow, damped cinematic orbit around the active player ship hull hovering near the Central Orbital Station's docking envelope, with the broken Star-Forge Ring and volumetric nebula in the background.
+   - Translucent glassmorphic Commander Login panel (`#000000` at 75% opacity, `1px solid #14213D`, `#FCA311` accents) displaying:
+     * Commander Callsign input + Continue Saved Profile / New Profile / Reset Save (`localStorage`).
+     * Interactive 3-class selector (Vanguard Scout, Titan Hauler, Specter Interceptor) that immediately swaps the live 3D ship mesh in the scene with a brief holographic wireframe materialize effect and displays stat bars.
+     * Prominent `INITIALIZE LAUNCH` button.
+3. **Phase 3 — Seamless Launch Camera Interpolation (`1.4s` ease-in-out):**
+   - Clicking `INITIALIZE LAUNCH` ignites ship thruster plumes, triggers a Web Audio engine spool-up harmonic in `audioEngine.js`, smoothly interpolates the camera from the external cinematic orbit into the active 6-DOF flight position, fades in the tactical HUD and ORION sequential comms card (`1/5`), and requests Pointer Lock on desktop (or enables touch joysticks on mobile).
+
+# STOP / CONSTRAINTS
+- Do NOT break existing `src/state/gameState.js` exports, upgrade math, cargo weight formulas, or `tests/gameState.test.js` Vitest unit tests.
+- Do NOT load external `.mp4`, `.webm`, `.glb`, or texture files; keep everything 100% procedural in Three.js and Web Audio API.
+- Reuse all Three.js geometries and materials and properly dispose temporary transition meshes/lines to prevent WebGL memory leaks.
+- Maintain responsive layout across 21:9 ultrawide, 16:9 desktop, laptop, and mobile viewports.
+- Stop immediately after updating the files and summarize the modified modules and verification steps.

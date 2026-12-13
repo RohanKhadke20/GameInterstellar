@@ -16,6 +16,8 @@ import {
   persistProfiles,
   advanceContract,
   advanceOnboardingStep,
+  computeMiningYieldPerSec,
+  detectSectorRegion,
   emitStateChange
 } from '../state/gameState.js';
 
@@ -67,7 +69,8 @@ export function createWorldScene(canvas) {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x050c19, CONFIG.world.fogDensity);
+  const BOOT_FOG_DENSITY = 0.026;
+  scene.fog = new THREE.FogExp2(0x050c19, BOOT_FOG_DENSITY);
   const camera = new THREE.PerspectiveCamera(CONFIG.physics.baseFov, window.innerWidth / window.innerHeight, 0.25, 2900);
 
   const composer = new EffectComposer(renderer);
@@ -88,6 +91,10 @@ export function createWorldScene(canvas) {
   const amberBounceLight = new THREE.DirectionalLight(0xfca311, 0.45);
   amberBounceLight.position.set(-0.6, -0.5, 0.5);
   scene.add(amberBounceLight);
+
+  // Beat 1: Pulsing #FF2A54 crimson emergency light illuminating foreground dust & silhouettes
+  const emergencyLight = new THREE.PointLight(0xff2a54, 0, 150, 1.35);
+  scene.add(emergencyLight);
 
   // Skybox & Blue-Giant Star Corona
   const skyMat = new THREE.ShaderMaterial({
@@ -122,7 +129,7 @@ export function createWorldScene(canvas) {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: { uTime: { value: 0 }, uOctaves: { value: 4 } },
+    uniforms: { uTime: { value: 0 }, uOctaves: { value: 4 }, uEmergencyPulse: { value: 1.0 } },
     vertexShader: SHADERS.cloudVertex,
     fragmentShader: SHADERS.noise3D + SHADERS.cloudFragment
   });
@@ -207,7 +214,11 @@ export function createWorldScene(canvas) {
       uTime: { value: 0 },
       uCamPos: { value: new THREE.Vector3() },
       uBoxSize: { value: CONFIG.world.dustBoxSize },
-      uPixelRatio: { value: 1 }
+      uPixelRatio: { value: 1 },
+      uEmergencyPulse: { value: 1.0 },
+      uWarpOffset: { value: 0 },
+      uWarpDir: { value: new THREE.Vector3(0, 0, 1) },
+      uWarpFactor: { value: 0 }
     },
     vertexShader: SHADERS.dustVertex,
     fragmentShader: SHADERS.dustFragment
@@ -221,7 +232,10 @@ export function createWorldScene(canvas) {
   starForgeGroup.position.copy(CONFIG.world.starForgePos);
   starForgeGroup.rotation.set(0.22, -0.36, 0.14);
   scene.add(starForgeGroup);
+  starForgeGroup.updateMatrixWorld(true);
+  const starForgeInvMatrix = new THREE.Matrix4().copy(starForgeGroup.matrixWorld).invert();
   const forgeSegments = [];
+  const forgeStrutColliders = [];
   let forgeCore = null;
   let forgeLight = null;
   {
@@ -254,6 +268,15 @@ export function createWorldScene(canvas) {
       holder.add(solidGroup);
 
       forgeSegments.push({ scaffold, solidGroup, built: false });
+      forgeStrutColliders.push({
+        cx: holder.position.x,
+        cy: holder.position.y,
+        cz: 0,
+        rotZ: holder.rotation.z,
+        halfX: 8.75,
+        halfY: 3.2,
+        halfZ: 4.1
+      });
     }
 
     starForgeGroup.add(new THREE.Mesh(
@@ -269,6 +292,91 @@ export function createWorldScene(canvas) {
     starForgeGroup.add(forgeLight);
   }
 
+  // Region 2: Crystalline Kelp Nebula Tendrils
+  {
+    const kelpCount = 72;
+    const kelpGeo = new THREE.CylinderGeometry(0.18, 1.4, 28, 6);
+    const kelpMat = new THREE.MeshStandardMaterial({
+      color: 0x0b2a38,
+      emissive: 0x00f5d4,
+      emissiveIntensity: 0.9,
+      roughness: 0.4,
+      metalness: 0.6,
+      flatShading: true
+    });
+    const kelpMesh = new THREE.InstancedMesh(kelpGeo, kelpMat, kelpCount);
+    const rngK = createSeededRng(3141);
+    const dK = SCRATCH.dummy;
+    for (let i = 0; i < kelpCount; i++) {
+      const ang = rngK() * Math.PI * 2;
+      const rad = 18 + rngK() * (CONFIG.world.kelpNebulaRadius - 25);
+      dK.position.set(
+        CONFIG.world.kelpNebulaPos.x + Math.cos(ang) * rad,
+        CONFIG.world.kelpNebulaPos.y + (rngK() - 0.5) * 140,
+        CONFIG.world.kelpNebulaPos.z + Math.sin(ang) * rad
+      );
+      dK.rotation.set((rngK() - 0.5) * 0.5, rngK() * Math.PI * 2, (rngK() - 0.5) * 0.5);
+      dK.scale.setScalar(0.8 + rngK() * 1.4);
+      dK.updateMatrix();
+      kelpMesh.setMatrixAt(i, dK.matrix);
+    }
+    kelpMesh.instanceMatrix.needsUpdate = true;
+    scene.add(kelpMesh);
+  }
+
+  // Region 3: Leviathan Derelict Graveyard Arc-Discharge Bolt Pool
+  const ARC_VERTS = 10;
+  const arcPositions = new Float32Array(ARC_VERTS * 3);
+  const arcGeo = new THREE.BufferGeometry();
+  arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPositions, 3));
+  const arcMat = new THREE.LineBasicMaterial({
+    color: 0x00f5d4,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending
+  });
+  const arcBoltLine = new THREE.Line(arcGeo, arcMat);
+  arcBoltLine.frustumCulled = false;
+  scene.add(arcBoltLine);
+  let arcFlashTimer = 0;
+
+  function triggerArcDischargeVisual(originWorld, targetWorld) {
+    for (let i = 0; i < ARC_VERTS; i++) {
+      const t = i / (ARC_VERTS - 1);
+      const jitter = (i > 0 && i < ARC_VERTS - 1) ? 4.5 : 0;
+      arcPositions[i * 3 + 0] = originWorld.x + (targetWorld.x - originWorld.x) * t + (Math.random() - 0.5) * jitter;
+      arcPositions[i * 3 + 1] = originWorld.y + (targetWorld.y - originWorld.y) * t + (Math.random() - 0.5) * jitter;
+      arcPositions[i * 3 + 2] = originWorld.z + (targetWorld.z - originWorld.z) * t + (Math.random() - 0.5) * jitter;
+    }
+    arcGeo.attributes.position.needsUpdate = true;
+    arcFlashTimer = 0.35;
+    arcMat.opacity = 1.0;
+    spawnSparks(targetWorld, new THREE.Color(0x00f5d4), 14);
+  }
+
+  // Region 4: Abyssal Magnetar Trench Core & Accretion Rings
+  const magnetarGroup = new THREE.Group();
+  magnetarGroup.position.copy(CONFIG.world.magnetarPos);
+  scene.add(magnetarGroup);
+  {
+    const magCore = new THREE.Mesh(
+      new THREE.SphereGeometry(7.5, 20, 16),
+      new THREE.MeshBasicMaterial({ color: 0x00f5d4 })
+    );
+    const magRing1 = new THREE.Mesh(
+      new THREE.TorusGeometry(24, 1.35, 8, 48),
+      new THREE.MeshStandardMaterial({ color: 0x14213d, emissive: 0xfca311, emissiveIntensity: 2.1 })
+    );
+    magRing1.rotation.x = Math.PI * 0.38;
+    const magRing2 = new THREE.Mesh(
+      new THREE.TorusGeometry(34, 0.85, 8, 48),
+      new THREE.MeshBasicMaterial({ color: 0xff2a54, wireframe: true, transparent: true, opacity: 0.6 })
+    );
+    magRing2.rotation.y = Math.PI * 0.3;
+    const magLight = new THREE.PointLight(0x00f5d4, 240, 260, 1.3);
+    magnetarGroup.add(magCore, magRing1, magRing2, magLight);
+  }
+
   function syncStarForgeVisuals(builtCount) {
     for (let i = 0; i < forgeSegments.length; i++) {
       const isBuilt = i < builtCount;
@@ -279,7 +387,8 @@ export function createWorldScene(canvas) {
     if (forgeLight) forgeLight.intensity = 160 + builtCount * 42;
   }
 
-  // Hollow Derelict Megaship Rib-Cage (TITAN-IX)
+  // Hollow Derelict Megaship Rib-Cage (TITAN-IX) + Stark #000000 Silhouette Mode
+  const silhouetteBlackMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
   const megashipGroup = new THREE.Group();
   megashipGroup.position.copy(CONFIG.world.megashipPos);
   megashipGroup.rotation.set(0.11, 0.34, -0.21);
@@ -288,10 +397,15 @@ export function createWorldScene(canvas) {
   const megashipInvMatrix = new THREE.Matrix4().copy(megashipGroup.matrixWorld).invert();
   const shipRingColliders = [];
   const shipBoxColliders = [];
+  const megashipLitSwaps = [];
+  let megashipConduitMat = null;
+  let megashipReactorMat = null;
+  let silhouetteModeActive = true;
   {
     const ribMat = new THREE.MeshStandardMaterial({ color: 0x2a3950, roughness: 0.65, metalness: 0.78, flatShading: true });
     const hullMat = new THREE.MeshStandardMaterial({ color: 0x162032, roughness: 0.78, metalness: 0.65, flatShading: true });
     const conduitMat = new THREE.MeshStandardMaterial({ color: 0x14213d, emissive: 0x00f5d4, emissiveIntensity: 1.7 });
+    megashipConduitMat = conduitMat;
 
     const rng = createSeededRng(2077);
     const halfLen = CONFIG.world.megashipHalfLen;
@@ -322,6 +436,35 @@ export function createWorldScene(canvas) {
     ribMats.forEach((m, i) => ribMesh.setMatrixAt(i, m));
     ribMesh.instanceMatrix.needsUpdate = true;
     megashipGroup.add(ribMesh);
+    megashipLitSwaps.push({ mesh: ribMesh, litMat: ribMat });
+
+    // Broken cylindrical torus hull ribs framing the derelict silhouette
+    const torusConfigs = [
+      { z: -135, arc: Math.PI * 1.25, rotZ: 0.45, rad: 38.5, tube: 1.5 },
+      { z: -42,  arc: Math.PI * 0.92, rotZ: -1.15, rad: 39.2, tube: 1.65 },
+      { z: 54,   arc: Math.PI * 1.18, rotZ: 1.9, rad: 38.8, tube: 1.5 },
+      { z: 142,  arc: Math.PI * 0.85, rotZ: -0.35, rad: 37.2, tube: 1.4 }
+    ];
+    for (const tc of torusConfigs) {
+      const tMesh = new THREE.Mesh(new THREE.TorusGeometry(tc.rad, tc.tube, 8, 28, tc.arc), ribMat);
+      tMesh.position.set(0, 0, tc.z);
+      tMesh.rotation.z = tc.rotZ;
+      megashipGroup.add(tMesh);
+      megashipLitSwaps.push({ mesh: tMesh, litMat: ribMat });
+    }
+
+    // Prominent dorsal fin assembly along top spine
+    const finMain = new THREE.Mesh(new THREE.BoxGeometry(4.2, 26, 92), hullMat);
+    finMain.position.set(0, ringRadius + 13, -18);
+    finMain.rotation.x = -0.22;
+    megashipGroup.add(finMain);
+    megashipLitSwaps.push({ mesh: finMain, litMat: hullMat });
+
+    const finSpire = new THREE.Mesh(new THREE.BoxGeometry(2.6, 18, 42), ribMat);
+    finSpire.position.set(0, ringRadius + 24, -44);
+    finSpire.rotation.x = -0.38;
+    megashipGroup.add(finSpire);
+    megashipLitSwaps.push({ mesh: finSpire, litMat: ribMat });
 
     const girderGeo = new THREE.BoxGeometry(5.5, 5.5, halfLen * 2 + 20);
     for (const ang of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
@@ -329,6 +472,7 @@ export function createWorldScene(canvas) {
       const gMesh = new THREE.Mesh(girderGeo, ribMat);
       gMesh.position.set(gx, gy, 0);
       megashipGroup.add(gMesh);
+      megashipLitSwaps.push({ mesh: gMesh, litMat: ribMat });
       shipBoxColliders.push({ minX: gx - 3.2, maxX: gx + 3.2, minY: gy - 3.2, maxY: gy + 3.2, minZ: -halfLen - 10, maxZ: halfLen + 10 });
     }
 
@@ -349,6 +493,7 @@ export function createWorldScene(canvas) {
     plateMats.forEach((m, i) => plateMesh.setMatrixAt(i, m));
     plateMesh.instanceMatrix.needsUpdate = true;
     megashipGroup.add(plateMesh);
+    megashipLitSwaps.push({ mesh: plateMesh, litMat: hullMat });
 
     const railGeo = new THREE.CylinderGeometry(0.55, 0.55, halfLen * 1.85, 8);
     railGeo.rotateX(Math.PI * 0.5);
@@ -358,13 +503,93 @@ export function createWorldScene(canvas) {
       megashipGroup.add(rail);
     }
 
+    megashipReactorMat = new THREE.MeshStandardMaterial({ color: 0x20152d, emissive: 0xfca311, emissiveIntensity: 2.2 });
     const reactorRing = new THREE.Mesh(
       new THREE.TorusGeometry(23, 2.1, 10, 32, Math.PI * 1.65),
-      new THREE.MeshStandardMaterial({ color: 0x20152d, emissive: 0xfca311, emissiveIntensity: 2.2 })
+      megashipReactorMat
     );
     reactorRing.position.set(0, 0, -14);
     reactorRing.rotation.z = 0.55;
     megashipGroup.add(reactorRing);
+  }
+
+  function setSilhouetteMode(active) {
+    silhouetteModeActive = active;
+    for (let i = 0; i < megashipLitSwaps.length; i++) {
+      const entry = megashipLitSwaps[i];
+      entry.mesh.material = active ? silhouetteBlackMat : entry.litMat;
+    }
+    if (megashipConduitMat) megashipConduitMat.emissiveIntensity = active ? 0.0 : 1.7;
+    if (megashipReactorMat) megashipReactorMat.emissiveIntensity = active ? 0.0 : 2.2;
+  }
+  setSilhouetteMode(true);
+
+  // Beat 2: Procedural 3D Zero-G Tethered Astronaut + Damaged Spherical Drone Pod (Pure #000000 Silhouettes)
+  const silhouetteSetpieceGroup = new THREE.Group();
+  silhouetteSetpieceGroup.position.set(-10.5, 16.2, -46);
+  scene.add(silhouetteSetpieceGroup);
+  {
+    const astro = new THREE.Group();
+    astro.position.set(-1.7, 0.75, 0.3);
+    astro.rotation.set(0.28, -0.45, 0.34);
+
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 10), silhouetteBlackMat);
+    helmet.position.set(0, 0.78, 0);
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.84, 0.42), silhouetteBlackMat);
+    torso.position.set(0, 0.14, 0);
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.68, 0.34), silhouetteBlackMat);
+    pack.position.set(0, 0.18, 0.34);
+
+    const armGeo = new THREE.CylinderGeometry(0.11, 0.10, 0.72, 8);
+    const armL = new THREE.Mesh(armGeo, silhouetteBlackMat);
+    armL.position.set(-0.46, 0.34, -0.18);
+    armL.rotation.set(0.65, 0, 0.62);
+    const armR = new THREE.Mesh(armGeo, silhouetteBlackMat);
+    armR.position.set(0.45, 0.22, -0.12);
+    armR.rotation.set(0.42, 0, -0.52);
+
+    const legGeo = new THREE.CylinderGeometry(0.13, 0.11, 0.86, 8);
+    const legL = new THREE.Mesh(legGeo, silhouetteBlackMat);
+    legL.position.set(-0.20, -0.62, 0.12);
+    legL.rotation.set(-0.34, 0, 0.16);
+    const legR = new THREE.Mesh(legGeo, silhouetteBlackMat);
+    legR.position.set(0.22, -0.58, -0.14);
+    legR.rotation.set(0.28, 0, -0.22);
+
+    astro.add(helmet, torso, pack, armL, armR, legL, legR);
+    silhouetteSetpieceGroup.add(astro);
+
+    const pod = new THREE.Group();
+    pod.position.set(1.85, -0.55, -0.45);
+    pod.rotation.set(-0.22, 0.35, -0.26);
+
+    const podSphere = new THREE.Mesh(new THREE.SphereGeometry(1.18, 14, 12), silhouetteBlackMat);
+    const podRing = new THREE.Mesh(new THREE.TorusGeometry(1.26, 0.14, 6, 18, Math.PI * 1.4), silhouetteBlackMat);
+    podRing.rotation.set(0.7, 0.3, 0.5);
+    const antGeo = new THREE.CylinderGeometry(0.035, 0.05, 1.45, 6);
+    const ant1 = new THREE.Mesh(antGeo, silhouetteBlackMat);
+    ant1.position.set(0.42, 1.28, 0.15);
+    ant1.rotation.set(0.2, 0, -0.35);
+    const ant2 = new THREE.Mesh(antGeo, silhouetteBlackMat);
+    ant2.position.set(-0.68, 0.92, -0.25);
+    ant2.rotation.set(-0.35, 0, 0.58);
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.12, 0.65), silhouetteBlackMat);
+    fin.position.set(0.85, -0.65, 0.1);
+    fin.rotation.set(0.15, 0.25, -0.5);
+    pod.add(podSphere, podRing, ant1, ant2, fin);
+    silhouetteSetpieceGroup.add(pod);
+
+    const tetherCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-1.42, 0.84, 0.65),
+      new THREE.Vector3(-0.65, 0.15, 1.15),
+      new THREE.Vector3(0.42, -0.75, 0.45),
+      new THREE.Vector3(1.18, -0.58, -0.25)
+    ]);
+    const umbilical = new THREE.Mesh(
+      new THREE.TubeGeometry(tetherCurve, 24, 0.055, 6, false),
+      silhouetteBlackMat
+    );
+    silhouetteSetpieceGroup.add(umbilical);
   }
 
   // 420 Instanced Asteroids (Titanium, Helium-3, Aether Crystals)
@@ -373,7 +598,7 @@ export function createWorldScene(canvas) {
       uTime: { value: 0 },
       uOctaves: { value: 4 },
       uStarDir: { value: CONFIG.world.blueGiantDir },
-      uFogDensity: { value: CONFIG.world.fogDensity },
+      uFogDensity: { value: BOOT_FOG_DENSITY },
       uShipPos: { value: new THREE.Vector3() },
       uShipDir: { value: new THREE.Vector3(0, 0, -1) },
       uFloodOn: { value: 1.0 },
@@ -389,10 +614,20 @@ export function createWorldScene(canvas) {
   const PER_VARIANT = Math.ceil(CONFIG.world.asteroidCount / VARIANTS);
   const asteroidMeshes = [];
   const asteroids = [];
+  const heroAsteroids = [];
   {
     const rng = createSeededRng(5510);
     const localCheck = new THREE.Vector3();
     const d = SCRATCH.dummy;
+    const launchEntryPoint = new THREE.Vector3(0, 0, 185).applyMatrix4(megashipGroup.matrixWorld);
+    const launchStartRef = new THREE.Vector3(-14, 10, -28);
+    const launchSeg = new THREE.Line3(launchStartRef, launchEntryPoint);
+    const closestOnLaunch = new THREE.Vector3();
+    const heroSpecs = [
+      { pos: new THREE.Vector3(17, 5, -66), mineralType: 2, scale: 5.4 },
+      { pos: new THREE.Vector3(-4, 19, -88), mineralType: 1, scale: 6.1 },
+      { pos: new THREE.Vector3(21, 14, -78), mineralType: 0, scale: 5.0 }
+    ];
     for (let v = 0; v < VARIANTS; v++) {
       const geo = createLowPolyRockGeometry(v + 1.3);
       const instAttr = new Float32Array(PER_VARIANT * 4);
@@ -403,21 +638,31 @@ export function createWorldScene(canvas) {
       mesh.receiveShadow = true;
 
       for (let i = 0; i < PER_VARIANT; i++) {
+        const isHero = v === 0 && i < heroSpecs.length;
         const pos = new THREE.Vector3();
-        let valid = false;
-        for (let tries = 0; tries < 25 && !valid; tries++) {
-          const ang = rng() * Math.PI * 2, rad = 54 + Math.pow(rng(), 0.72) * 560;
-          pos.set(Math.cos(ang) * rad, (rng() - 0.5) * 240, Math.sin(ang) * rad - 160);
-          if (pos.length() < 42 || pos.distanceTo(CONFIG.world.starForgePos) < 56) continue;
-          localCheck.copy(pos).applyMatrix4(megashipInvMatrix);
-          if (Math.abs(localCheck.z) < 238 && Math.hypot(localCheck.x, localCheck.y) < 46) continue;
-          valid = true;
+        if (isHero) {
+          pos.copy(heroSpecs[i].pos);
+        } else {
+          let valid = false;
+          for (let tries = 0; tries < 30 && !valid; tries++) {
+            const ang = rng() * Math.PI * 2, rad = 54 + Math.pow(rng(), 0.72) * 560;
+            pos.set(Math.cos(ang) * rad, (rng() - 0.5) * 240, Math.sin(ang) * rad - 160);
+            if (pos.length() < 42 || pos.distanceTo(CONFIG.world.starForgePos) < 56) continue;
+            if (pos.distanceTo(launchStartRef) < 32) continue;
+            launchSeg.closestPointToPoint(pos, true, closestOnLaunch);
+            if (pos.distanceTo(closestOnLaunch) < 22) continue;
+            localCheck.copy(pos).applyMatrix4(megashipInvMatrix);
+            if (Math.abs(localCheck.z) < 260 && Math.hypot(localCheck.x, localCheck.y) < 46) continue;
+            valid = true;
+          }
         }
-        const scale = 2.8 + Math.pow(rng(), 1.55) * 11.5;
+        const scale = isHero ? heroSpecs[i].scale : (2.8 + Math.pow(rng(), 1.55) * 11.5);
         const mRoll = rng();
-        const mineralType = pos.distanceTo(CONFIG.world.megashipPos) < 190
-          ? (mRoll < 0.55 ? 2 : 1)
-          : (mRoll < 0.48 ? 0 : (mRoll < 0.82 ? 1 : 2));
+        const mineralType = isHero
+          ? heroSpecs[i].mineralType
+          : (pos.distanceTo(CONFIG.world.megashipPos) < 190
+            ? (mRoll < 0.55 ? 2 : 1)
+            : (mRoll < 0.48 ? 0 : (mRoll < 0.82 ? 1 : 2)));
         const maxOre = Math.round(scale * (mineralType === 2 ? 12 : 16));
         const rec = {
           variant: v,
@@ -437,6 +682,7 @@ export function createWorldScene(canvas) {
           respawnTimer: 0
         };
         asteroids.push(rec);
+        if (isHero) heroAsteroids.push(rec);
 
         instAttr[i * 4 + 0] = rec.seed;
         instAttr[i * 4 + 1] = rec.mineralType;
@@ -480,11 +726,23 @@ export function createWorldScene(canvas) {
     }
   }
 
-  // Distinct 3-Class Procedural Ship Hulls + Wireframe Materialize + Launch Exhaust Plumes
+  // Distinct 3-Class Procedural Ship Hulls + Wireframe Materialize + Thruster Glow & Launch Plumes
+  const SHIP_THRUSTER_HEX = {
+    vanguard: 0x00f5d4,
+    titan: 0xfca311,
+    specter: 0xff2a54
+  };
   const shipExterior = new THREE.Group();
   shipGroup.add(shipExterior);
   const hullExtMat = new THREE.MeshStandardMaterial({ color: 0x14213d, roughness: 0.38, metalness: 0.86, flatShading: true });
   const trimExtMat = new THREE.MeshStandardMaterial({ color: 0xe5e5e5, roughness: 0.32, metalness: 0.9 });
+  const thrusterGlowMat = new THREE.MeshBasicMaterial({
+    color: SHIP_THRUSTER_HEX[STATE.shipClass] || 0x00f5d4
+  });
+  const showcaseThrusterLight = new THREE.PointLight(SHIP_THRUSTER_HEX[STATE.shipClass] || 0x00f5d4, 9, 20, 1.5);
+  showcaseThrusterLight.position.set(0, 0, 3.8);
+  shipExterior.add(showcaseThrusterLight);
+
   const holoWireMat = new THREE.MeshBasicMaterial({
     color: 0xfca311,
     wireframe: true,
@@ -494,7 +752,7 @@ export function createWorldScene(canvas) {
     depthWrite: false
   });
   const plumeMat = new THREE.MeshBasicMaterial({
-    color: 0xfca311,
+    color: SHIP_THRUSTER_HEX[STATE.shipClass] || 0x00f5d4,
     transparent: true,
     opacity: 0,
     blending: THREE.AdditiveBlending,
@@ -505,6 +763,7 @@ export function createWorldScene(canvas) {
   const launchPlumes = [];
   let activeHullKey = STATE.shipClass || 'vanguard';
   let materializeTimer = 0;
+  let showcaseSpinKick = 0;
 
   function addHullPart(parent, wireParent, geo, mat, pos = [0, 0, 0], rot = [0, 0, 0], scale = [1, 1, 1]) {
     const mesh = new THREE.Mesh(geo, mat);
@@ -525,6 +784,8 @@ export function createWorldScene(canvas) {
     const plumeGeo = new THREE.ConeGeometry(0.45, 3.8, 10);
     plumeGeo.rotateX(Math.PI * 0.5);
     plumeGeo.translate(0, 0, 1.9);
+    const nozzleGlowGeo = new THREE.CylinderGeometry(0.28, 0.34, 0.28, 10);
+    nozzleGlowGeo.rotateX(Math.PI * 0.5);
 
     const makeVariant = (key, builder) => {
       const root = new THREE.Group();
@@ -555,6 +816,7 @@ export function createWorldScene(canvas) {
       addHullPart(s, w, vCanopyGeo, rigAccentMat, [0, 0.52, -0.8]);
       for (const side of [-1, 1]) {
         addHullPart(s, w, vNacelleGeo, trimExtMat, [side * 2.1, 0.05, 0.9]);
+        addHullPart(s, w, nozzleGlowGeo, thrusterGlowMat, [side * 2.1, 0.05, 2.52]);
         const pm = new THREE.Mesh(plumeGeo, plumeMat);
         pm.position.set(side * 2.1, 0.05, 2.55);
         p.add(pm);
@@ -578,6 +840,7 @@ export function createWorldScene(canvas) {
       for (const side of [-1, 1]) {
         addHullPart(s, w, tPodGeo, trimExtMat, [side * 2.8, -0.15, -0.8]);
         addHullPart(s, w, tPodGeo, hullExtMat, [side * 2.8, -0.15, 1.6]);
+        addHullPart(s, w, nozzleGlowGeo, thrusterGlowMat, [side * 0.85, 0, 3.12], [0, 0, 0], [1.45, 1.45, 1.0]);
         const pm = new THREE.Mesh(plumeGeo, plumeMat);
         pm.position.set(side * 0.85, 0, 3.1);
         pm.scale.set(1.3, 1.3, 1.1);
@@ -597,6 +860,7 @@ export function createWorldScene(canvas) {
       addHullPart(s, w, sCoreGeo, hullExtMat, [0, 0, -0.8], [0, 0, Math.PI * 0.25]);
       addHullPart(s, w, sDeltaGeo, hullExtMat, [0, -0.05, 0.8], [0, 0, Math.PI * 0.25], [1.65, 0.16, 1.0]);
       addHullPart(s, w, sCanopyGeo, rigAccentMat, [0, 0.42, -1.1]);
+      addHullPart(s, w, nozzleGlowGeo, thrusterGlowMat, [0, 0, 2.48], [0, 0, 0], [1.25, 1.25, 1.1]);
       for (const side of [-1, 1]) {
         addHullPart(s, w, sFinGeo, trimExtMat, [side * 1.4, 0.45, 1.5], [0, 0, side * -0.45]);
       }
@@ -615,7 +879,12 @@ export function createWorldScene(canvas) {
       hullVariants[k].root.visible = k === key;
     }
     materializeTimer = 0.55;
-    holoWireMat.color.setHex(SHIP_CLASSES[key]?.accentHex || 0xfca311);
+    showcaseSpinKick += 0.9;
+    const tHex = SHIP_THRUSTER_HEX[key] || 0x00f5d4;
+    thrusterGlowMat.color.setHex(tHex);
+    showcaseThrusterLight.color.setHex(tHex);
+    plumeMat.color.setHex(tHex);
+    holoWireMat.color.setHex(tHex);
   }
 
   const floodLight = new THREE.SpotLight(0xdaf4ff, 180, 260, Math.PI * 0.24, 0.55, 1.35);
@@ -822,16 +1091,82 @@ export function createWorldScene(canvas) {
     if (STATE.shipClass !== activeHullKey) {
       triggerHullMaterialize(STATE.shipClass);
     }
+    const tHex = SHIP_THRUSTER_HEX[STATE.shipClass] || 0x00f5d4;
+    thrusterGlowMat.color.setHex(tHex);
+    showcaseThrusterLight.color.setHex(tHex);
     const tc = TRAIL_COLORS[STATE.thrusterTrail] || TRAIL_COLORS.amber;
     trailMat.color.setHex(tc.hex);
-    plumeMat.color.setHex(tc.hex);
+    plumeMat.color.setHex(STATE.playing ? tc.hex : tHex);
     asteroidShaderMat.uniforms.uScannerMax.value = STATE.scannerRange;
     syncStarForgeVisuals(getConstructedSegments());
   }
 
+  // Beat 2 Pointer Parallax + Beat 3 TITAN-IX Rib-Cage Dive Spline
+  let pointerTargetX = 0;
+  let pointerTargetY = 0;
+  let pointerX = 0;
+  let pointerY = 0;
+  const onPointerMoveParallax = (e) => {
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    pointerTargetX = (e.clientX / vw) * 2 - 1;
+    pointerTargetY = (e.clientY / vh) * 2 - 1;
+  };
+  window.addEventListener('pointermove', onPointerMoveParallax, { passive: true });
+
+  const launchCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-14, 10, -28),
+    new THREE.Vector3(0, 0, 185).applyMatrix4(megashipGroup.matrixWorld),
+    new THREE.Vector3(0, 0, -10).applyMatrix4(megashipGroup.matrixWorld),
+    new THREE.Vector3(0, 0, -242).applyMatrix4(megashipGroup.matrixWorld)
+  ]);
+  const launchPointScratch = new THREE.Vector3();
+  const launchTangentScratch = new THREE.Vector3();
+  let dustWarpOffset = 0;
+  let currentEmergencyPulse = 1.0;
+
   let camOrbitInitialized = false;
+  function resetToDrydock() {
+    shipGroup.position.set(-14, 10, -28);
+    shipGroup.quaternion.identity();
+    STATE.velocity.set(0, 0, 0);
+    STATE.angVel.set(0, 0, 0);
+    shipExterior.rotation.set(0, 0, 0);
+    shipExterior.position.set(0, 0, 0);
+    camOrbitInitialized = false;
+    dustMat.uniforms.uWarpFactor.value = 0;
+    camera.fov = CONFIG.physics.baseFov;
+    camera.updateProjectionMatrix();
+    setSilhouetteMode(true);
+  }
+
   function updateCinematicCamera(dt, rawDt, elapsed, phase, callbacks = {}) {
     shipGroup.updateMatrixWorld();
+
+    // Smoothly damp pointer parallax
+    pointerX += (pointerTargetX - pointerX) * Math.min(1, dt * 5.2);
+    pointerY += (pointerTargetY - pointerY) * Math.min(1, dt * 5.2);
+    showcaseSpinKick *= Math.exp(-4.5 * dt);
+
+    // Beat 1: FogExp2 rack-focus reveal + pulsing #FF2A54 crimson emergency light
+    const isIntro = phase === 'BOOT_BLACKOUT' || phase === 'ORION_REBOOT';
+    const targetFog = phase === 'BOOT_BLACKOUT'
+      ? 0.022
+      : (phase === 'ORION_REBOOT' ? 0.0085 : CONFIG.world.fogDensity);
+    const fogLerpSpeed = isIntro ? 1.8 : 4.2;
+    scene.fog.density += (targetFog - scene.fog.density) * Math.min(1, dt * fogLerpSpeed);
+    asteroidShaderMat.uniforms.uFogDensity.value = scene.fog.density;
+
+    const targetEmerg = isIntro ? (0.48 + 0.52 * (0.5 + 0.5 * Math.sin(elapsed * 8.2))) : 0.0;
+    currentEmergencyPulse += (targetEmerg - currentEmergencyPulse) * Math.min(1, dt * (isIntro ? 12.0 : 5.5));
+    cloudMat.uniforms.uEmergencyPulse.value = currentEmergencyPulse;
+    dustMat.uniforms.uEmergencyPulse.value = currentEmergencyPulse;
+    emergencyLight.intensity = currentEmergencyPulse * 260;
+    emergencyLight.position.set(
+      shipGroup.position.x - 4.5,
+      shipGroup.position.y + 3.2,
+      shipGroup.position.z + 6.0
+    );
 
     if (materializeTimer > 0) {
       materializeTimer = Math.max(0, materializeTimer - dt);
@@ -846,39 +1181,61 @@ export function createWorldScene(canvas) {
 
     const activeVariant = hullVariants[activeHullKey] || hullVariants.vanguard;
     if (phase === 'LAUNCH_TRANSITION') {
+      if (silhouetteModeActive) setSilhouetteMode(false);
       cockpitRig.visible = false;
       shipExterior.visible = true;
+      shipExterior.rotation.y *= Math.exp(-9.0 * dt);
+      shipExterior.rotation.z *= Math.exp(-9.0 * dt);
+      shipExterior.position.y *= Math.exp(-9.0 * dt);
       if (activeVariant) activeVariant.plumes.visible = true;
 
-      STATE.launchProgress = Math.min(1, STATE.launchProgress + Math.min(0.12, rawDt) / 1.4);
+      STATE.launchProgress = Math.min(1, STATE.launchProgress + Math.min(0.12, rawDt) / 2.35);
       const t = STATE.launchProgress;
       const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 
-      // Ignite exhaust plumes & stream trail bursts behind hull
+      // Move shipGroup along the TITAN-IX rib-cage dive spline
+      launchCurve.getPoint(ease, launchPointScratch);
+      launchCurve.getTangent(ease, launchTangentScratch);
+      shipGroup.position.copy(launchPointScratch);
+      SCRATCH.menuLookMat.lookAt(SCRATCH.zeroVec, launchTangentScratch, SCRATCH.axisY);
+      shipGroup.quaternion.setFromRotationMatrix(SCRATCH.menuLookMat);
+      shipGroup.updateMatrixWorld();
+
+      // Ignite exhaust plumes & overdrive thruster trails
       plumeMat.opacity = Math.min(0.95, Math.sin(t * Math.PI) * 1.2 + 0.35);
       for (let i = 0; i < launchPlumes.length; i++) {
-        launchPlumes[i].scale.z = 1.0 + Math.sin(elapsed * 45 + i) * 0.28 + t * 0.65;
+        launchPlumes[i].scale.z = 1.0 + Math.sin(elapsed * 45 + i) * 0.28 + t * 0.85;
       }
-      if (ease < 0.78) {
-        SCRATCH.fwd.set(0, 0, -1).applyQuaternion(shipGroup.quaternion);
-        SCRATCH.up.set(0, 1, 0).applyQuaternion(shipGroup.quaternion);
-        SCRATCH.emitterWorld.copy(shipGroup.position).addScaledVector(SCRATCH.fwd, -3.1);
-        spawnThrusterTrail(SCRATCH.emitterWorld, SCRATCH.toCenter.copy(SCRATCH.fwd).negate(), true);
+      if (t < 0.32) {
+        SCRATCH.emitterWorld.copy(shipGroup.position).addScaledVector(launchTangentScratch, -3.1);
+        spawnThrusterTrail(SCRATCH.emitterWorld, SCRATCH.toCenter.copy(launchTangentScratch).negate(), true);
       }
 
-      camera.position.lerpVectors(SCRATCH.launchStartPos, SCRATCH.zeroVec, ease);
-      camera.quaternion.slerpQuaternions(SCRATCH.launchStartQuat, SCRATCH.idQuat, ease);
+      // Sweep camera smoothly from Beat 2 showcase into cockpit, then ride through TITAN-IX
+      const camBlend = Math.min(1, t / 0.30);
+      const camEase = camBlend < 0.5 ? 2 * camBlend * camBlend : 1 - Math.pow(-2 * camBlend + 2, 2) / 2;
+      camera.position.lerpVectors(SCRATCH.launchStartPos, SCRATCH.zeroVec, camEase);
+      camera.quaternion.slerpQuaternions(SCRATCH.launchStartQuat, SCRATCH.idQuat, camEase);
 
-      const targetFov = CONFIG.physics.baseFov + Math.sin(ease * Math.PI) * 9.5;
+      // Overdrive FOV kick + accelerated dust stream
+      const warpIntensity = Math.sin(Math.pow(t, 0.78) * Math.PI);
+      dustWarpOffset += dt * (warpIntensity * 120.0);
+      dustMat.uniforms.uWarpDir.value.copy(launchTangentScratch).negate();
+      dustMat.uniforms.uWarpOffset.value = dustWarpOffset;
+      dustMat.uniforms.uWarpFactor.value = warpIntensity;
+
+      const targetFov = CONFIG.physics.baseFov + warpIntensity * 23.0;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = targetFov;
         camera.updateProjectionMatrix();
       }
 
-      if (ease > 0.72) {
+      if (t >= 0.28) {
         shipExterior.visible = false;
         if (activeVariant) activeVariant.plumes.visible = false;
         cockpitRig.visible = true;
+      }
+      if (t >= 0.86) {
         callbacks.onShowHud?.();
       }
       if (STATE.launchProgress >= 1) {
@@ -887,6 +1244,10 @@ export function createWorldScene(canvas) {
         shipExterior.visible = false;
         if (activeVariant) activeVariant.plumes.visible = false;
         cockpitRig.visible = true;
+        dustMat.uniforms.uWarpFactor.value = 0;
+        const tc = TRAIL_COLORS[STATE.thrusterTrail] || TRAIL_COLORS.amber;
+        plumeMat.color.setHex(tc.hex);
+        STATE.velocity.copy(launchTangentScratch).multiplyScalar(18);
         camera.position.set(0, 0, 0);
         camera.quaternion.identity();
         camera.fov = CONFIG.physics.baseFov;
@@ -896,23 +1257,39 @@ export function createWorldScene(canvas) {
       return;
     }
 
-    // Damped Dockside Orbital Camera (Phase 1 -> Phase 2)
+    // Beat 1 / Beat 2 Drydock Stage Camera
+    if (!silhouetteModeActive) setSilhouetteMode(true);
+    dustMat.uniforms.uWarpFactor.value = 0;
     cockpitRig.visible = false;
     shipExterior.visible = true;
     shipExterior.position.y = Math.sin(elapsed * 1.35) * 0.24;
+    shipExterior.rotation.y = elapsed * 0.36 + showcaseSpinKick;
     shipExterior.rotation.z = Math.sin(elapsed * 0.85) * 0.04;
     if (activeVariant) activeVariant.plumes.visible = false;
     plumeMat.opacity = 0;
 
-    const orbitAng = elapsed * 0.21 + 0.55;
+    // Frame open right 3D stage on desktop; center cleanly on narrow/mobile screens
+    const isDesktopLayout = window.innerWidth > 860;
     const f = SCRATCH.toCenter.copy(shipGroup.position);
-    const rad = 13.8;
+    const orbitAng = -0.58 + Math.sin(elapsed * 0.22) * 0.12 + pointerX * 0.14;
+    const rad = 13.6;
     SCRATCH.menuCamWorld.set(
       f.x + Math.sin(orbitAng) * rad,
-      f.y + 3.4 + Math.sin(elapsed * 0.35) * 1.1,
+      f.y + 1.55 + Math.sin(elapsed * 0.35) * 0.45 - pointerY * 1.15,
       f.z + Math.cos(orbitAng) * rad
     );
-    SCRATCH.hitPoint.set(f.x + 1.2, f.y + 0.4, f.z - 2.0);
+
+    if (isDesktopLayout) {
+      // Shift look target left of the showcase ship so hero rig & sector frame in open right viewport
+      SCRATCH.hitPoint.set(
+        f.x - 11.2 + pointerX * 2.2,
+        f.y + 0.95 - pointerY * 1.1,
+        f.z - 122.0
+      );
+    } else {
+      SCRATCH.hitPoint.set(f.x + pointerX * 1.5, f.y + 0.3 - pointerY * 0.9, f.z - 2.0);
+    }
+
     SCRATCH.menuLookMat.lookAt(SCRATCH.menuCamWorld, SCRATCH.hitPoint, SCRATCH.axisY);
     SCRATCH.menuCamQuat.setFromRotationMatrix(SCRATCH.menuLookMat);
     SCRATCH.invShipMat.copy(shipGroup.matrixWorld).invert();
@@ -920,6 +1297,13 @@ export function createWorldScene(canvas) {
 
     SCRATCH.localShip.copy(SCRATCH.menuCamWorld).applyMatrix4(SCRATCH.invShipMat);
     SCRATCH.rotQuat.copy(SCRATCH.invQuat).multiply(SCRATCH.menuCamQuat);
+
+    // Subtle Beat 1 optical rack-focus FOV settle
+    const targetBeatFov = phase === 'BOOT_BLACKOUT' ? 60 : CONFIG.physics.baseFov;
+    if (Math.abs(camera.fov - targetBeatFov) > 0.05) {
+      camera.fov += (targetBeatFov - camera.fov) * Math.min(1, dt * 2.8);
+      camera.updateProjectionMatrix();
+    }
 
     if (!camOrbitInitialized) {
       camera.position.copy(SCRATCH.localShip);
@@ -975,9 +1359,33 @@ export function createWorldScene(canvas) {
       forgeCore.rotation.y = elapsed * 0.7;
       forgeCore.rotation.x = elapsed * 0.35;
     }
+    magnetarGroup.rotation.y = elapsed * 0.9;
+    magnetarGroup.rotation.z = elapsed * 0.35;
+    if (arcFlashTimer > 0) {
+      arcFlashTimer = Math.max(0, arcFlashTimer - dt);
+      arcMat.opacity = arcFlashTimer / 0.35;
+    } else {
+      arcMat.opacity = 0;
+    }
+    if (STATE.playing) {
+      STATE.currentRegion = detectSectorRegion(shipGroup.position);
+      const kelpFog = STATE.currentRegion === 'KELP_NEBULA'
+        ? Math.max(0.0036, 0.0076 - (STATE.upgrades.sonar - 1) * 0.0009)
+        : CONFIG.world.fogDensity;
+      scene.fog.density += (kelpFog - scene.fog.density) * Math.min(1, dt * 2.2);
+      asteroidShaderMat.uniforms.uFogDensity.value = scene.fog.density;
+      currentEmergencyPulse += (0 - currentEmergencyPulse) * Math.min(1, dt * 5.0);
+      cloudMat.uniforms.uEmergencyPulse.value = currentEmergencyPulse;
+      dustMat.uniforms.uEmergencyPulse.value = currentEmergencyPulse;
+      emergencyLight.intensity = currentEmergencyPulse * 260;
+    }
+    silhouetteSetpieceGroup.position.y = 16.2 + Math.sin(elapsed * 0.75) * 0.55;
+    silhouetteSetpieceGroup.rotation.z = Math.sin(elapsed * 0.45) * 0.08;
+    silhouetteSetpieceGroup.rotation.y = Math.cos(elapsed * 0.32) * 0.12;
 
     asteroidShaderMat.uniforms.uTime.value = elapsed;
     asteroidShaderMat.uniforms.uShipPos.value.copy(shipGroup.position);
+    SCRATCH.fwd.set(0, 0, -1).applyQuaternion(shipGroup.quaternion);
     asteroidShaderMat.uniforms.uShipDir.value.copy(SCRATCH.fwd);
 
     for (let v = 0; v < VARIANTS; v++) {
@@ -1036,10 +1444,11 @@ export function createWorldScene(canvas) {
     }
 
     const cls = SHIP_CLASSES[STATE.shipClass] || SHIP_CLASSES.vanguard;
+    const maxBeamRange = 65 + 10 * STATE.upgrades.laser + 55;
     let extracting = false;
-    if (wantsMining) {
+    if (wantsMining && !STATE.thermalLockout) {
       STATE.energy = Math.max(0, STATE.energy - 13 * dt);
-      const len = (bestAst && bestDist <= 115) ? bestDist : 115;
+      const len = (bestAst && bestDist <= maxBeamRange) ? bestDist : maxBeamRange;
       SCRATCH.hitPoint.copy(SCRATCH.rayOrigin).addScaledVector(SCRATCH.rayDir, len);
       for (const [beam, ox] of [[beamLeft, -0.56], [beamRight, 0.56]]) {
         SCRATCH.emitterWorld.set(ox, -0.34, -0.82).applyQuaternion(shipGroup.quaternion).add(shipGroup.position);
@@ -1048,30 +1457,33 @@ export function createWorldScene(canvas) {
         beam.scale.set(1, 1, SCRATCH.emitterWorld.distanceTo(SCRATCH.hitPoint));
         beam.visible = true;
       }
-      if (bestAst && bestDist <= 115 && bestAst.ore > 0) {
-        extracting = true;
-        STATE.shake = Math.max(STATE.shake, 0.055);
-        const mined = Math.min(bestAst.ore, 20 * cls.laserMult * (1 + (STATE.upgrades.laser - 1) * 0.28) * dt);
-        bestAst.ore -= mined;
-        bestAst.chunkAccum += mined;
-        bestAst.hitFlash = 1.0;
-        const mCol = MINERAL_TYPES[bestAst.mineralType].color;
-        if (Math.random() < 0.78) spawnSparks(SCRATCH.hitPoint, mCol, 2);
-        const attr = asteroidMeshes[bestAst.variant].geometry.attributes.aMineralData;
-        attr.array[bestAst.instanceId * 4 + 2] = Math.max(0, bestAst.ore / bestAst.maxOre);
-        attr.array[bestAst.instanceId * 4 + 3] = 1.0;
-        attr.needsUpdate = true;
-        if (bestAst.ore <= 0) {
-          spawnSparks(bestAst.position, mCol, 24);
-          bestAst.respawnTimer = 45;
-          SCRATCH.scaleVec.setScalar(0.001);
-          SCRATCH.mat4.compose(bestAst.position, bestAst.quaternion, SCRATCH.scaleVec);
-          asteroidMeshes[bestAst.variant].setMatrixAt(bestAst.instanceId, SCRATCH.mat4);
-          asteroidMeshes[bestAst.variant].instanceMatrix.needsUpdate = true;
-        }
-        while (bestAst.chunkAccum >= 6.5) {
-          bestAst.chunkAccum -= 6.5;
-          spawnOreChunk(SCRATCH.hitPoint, bestAst.mineralType);
+      if (bestAst && bestDist <= maxBeamRange && bestAst.ore > 0) {
+        const yieldRate = computeMiningYieldPerSec(20, cls.laserMult, STATE.upgrades.laser, bestDist);
+        if (yieldRate > 0) {
+          extracting = true;
+          STATE.shake = Math.max(STATE.shake, 0.055);
+          const mined = Math.min(bestAst.ore, yieldRate * dt);
+          bestAst.ore -= mined;
+          bestAst.chunkAccum += mined;
+          bestAst.hitFlash = 1.0;
+          const mCol = MINERAL_TYPES[bestAst.mineralType].color;
+          if (Math.random() < 0.78) spawnSparks(SCRATCH.hitPoint, mCol, 2);
+          const attr = asteroidMeshes[bestAst.variant].geometry.attributes.aMineralData;
+          attr.array[bestAst.instanceId * 4 + 2] = Math.max(0, bestAst.ore / bestAst.maxOre);
+          attr.array[bestAst.instanceId * 4 + 3] = 1.0;
+          attr.needsUpdate = true;
+          if (bestAst.ore <= 0) {
+            spawnSparks(bestAst.position, mCol, 24);
+            bestAst.respawnTimer = 45;
+            SCRATCH.scaleVec.setScalar(0.001);
+            SCRATCH.mat4.compose(bestAst.position, bestAst.quaternion, SCRATCH.scaleVec);
+            asteroidMeshes[bestAst.variant].setMatrixAt(bestAst.instanceId, SCRATCH.mat4);
+            asteroidMeshes[bestAst.variant].instanceMatrix.needsUpdate = true;
+          }
+          while (bestAst.chunkAccum >= 6.5) {
+            bestAst.chunkAccum -= 6.5;
+            spawnOreChunk(SCRATCH.hitPoint, bestAst.mineralType);
+          }
         }
       }
     } else {
@@ -1200,6 +1612,7 @@ export function createWorldScene(canvas) {
   function dispose() {
     window.removeEventListener('resize', handleViewportResize);
     window.removeEventListener('orientationchange', onOrientation);
+    window.removeEventListener('pointermove', onPointerMoveParallax);
     clearTimeout(orientTimer);
     scene.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
@@ -1208,6 +1621,10 @@ export function createWorldScene(canvas) {
         else obj.material.dispose();
       }
     });
+    for (let i = 0; i < megashipLitSwaps.length; i++) {
+      megashipLitSwaps[i].litMat.dispose();
+    }
+    silhouetteBlackMat.dispose();
     composer.dispose();
     renderer.dispose();
   }
@@ -1221,15 +1638,21 @@ export function createWorldScene(canvas) {
     cockpitRig,
     shipExterior,
     asteroids,
+    heroAsteroids,
     megashipGroup,
     megashipInvMatrix,
     shipRingColliders,
+    starForgeGroup,
+    starForgeInvMatrix,
+    forgeStrutColliders,
     forgeSegments,
+    triggerArcDischargeVisual,
     applyQualityPreset,
     evaluateAutoAdaptiveScaler,
     handleViewportResize,
     syncProgressionVisuals,
     triggerHullMaterialize,
+    resetToDrydock,
     updateCinematicCamera,
     toggleFloodlights,
     triggerSonarWave,

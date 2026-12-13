@@ -20,7 +20,17 @@ import {
   buildStarForgeSegment,
   loadPilotProfile,
   persistProfiles,
-  resetStateForTest
+  resetStateForTest,
+  computeShipMass,
+  computeCollisionDamage,
+  applyEmergencyRecoveryPenalty,
+  executeEmergencyRecovery,
+  computeThermalStep,
+  computeMiningDistanceAttenuation,
+  computeMiningYieldPerSec,
+  computeMagnetarShearForce,
+  computeMagnetarHullDrain,
+  computeMarketRates
 } from '../src/state/gameState.js';
 
 function createLocalStorageMock() {
@@ -205,6 +215,7 @@ describe('Astrolith gameState core logic', () => {
 
     it('constructs all 12 Star-Forge segments across Tiers 1..3 with exact deductions and unlocks +25% refinery bonus at Segment 8', () => {
       selectShipClass('titan');
+      STATE.contracts = [];
       expect(STAR_FORGE_TIERS).toHaveLength(3);
 
       // Cannot build Segment 1 without required minerals/credits
@@ -279,6 +290,128 @@ describe('Astrolith gameState core logic', () => {
       STATE.forgePoints = 0;
       expect(loadPilotProfile('TEST-PILOT')).toBe(true);
       expect(getConstructedSegments()).toBe(12);
+    });
+  });
+
+  describe('Newtonian Mass, Collision Damage, Recovery, Thermal & Mining Math', () => {
+    it('computes dynamic ship mass M_total = M_hull + (cargoWeight * 0.25) across all 3 ship classes', () => {
+      selectShipClass('vanguard');
+      expect(computeShipMass('vanguard', [0, 0, 0])).toBe(10);
+      addCargo(0, 20); // 20 * 1.0 = 20 weight -> +5.0 mass
+      addCargo(2, 10); // 10 * 2.0 = 20 weight -> +5.0 mass (total weight 40 => +10.0)
+      expect(computeShipMass('vanguard', STATE.cargo)).toBe(20);
+      expect(STATE.currentMass).toBe(20);
+
+      expect(computeShipMass('titan', [0, 0, 0])).toBe(28);
+      expect(computeShipMass('titan', [100, 0, 0])).toBe(53); // 28 + 100 * 0.25
+
+      expect(computeShipMass('specter', [0, 0, 0])).toBe(8);
+      expect(computeShipMass('specter', [0, 0, 20])).toBe(18); // 8 + (20 * 2.0) * 0.25 = 18
+    });
+
+    it('enforces elastic collision damage threshold (v_rel > 8) and hull upgrade mitigation', () => {
+      expect(computeCollisionDamage(0, 1)).toBe(0);
+      expect(computeCollisionDamage(8, 1)).toBe(0);
+
+      // v_rel = 18, hullLevel = 1 => round(0.65 * (10)^1.4 * 0.9) = round(0.65 * 25.11886 * 0.9) = 15
+      expect(computeCollisionDamage(18, 1)).toBe(Math.round(0.65 * Math.pow(10, 1.4) * 0.9));
+      // hullLevel = 5 => mitigation = 0.5
+      expect(computeCollisionDamage(18, 5)).toBe(Math.round(0.65 * Math.pow(10, 1.4) * 0.5));
+      expect(computeCollisionDamage(18, 5)).toBeLessThan(computeCollisionDamage(18, 1));
+    });
+
+    it('forfeits 35% of unbanked cargo on Emergency Escape Pod Recovery while preserving credits, upgrades, and Star-Forge progress', () => {
+      selectShipClass('titan');
+      STATE.credits = 1250;
+      STATE.upgrades.laser = 3;
+      STATE.forgePoints = 40;
+      STATE.cargo = [20, 10, 8];
+      STATE.hull = 0;
+
+      const penalty = applyEmergencyRecoveryPenalty([20, 10, 8]);
+      expect(penalty.lost).toEqual([7, 4, 3]);
+      expect(penalty.remaining).toEqual([13, 6, 5]);
+
+      const res = executeEmergencyRecovery();
+      expect(res.remaining).toEqual([13, 6, 5]);
+      expect(STATE.cargo).toEqual([13, 6, 5]);
+      expect(STATE.hull).toBe(STATE.maxHull);
+      expect(STATE.credits).toBe(1250);
+      expect(STATE.upgrades.laser).toBe(3);
+      expect(STATE.forgePoints).toBe(40);
+    });
+
+    it('triggers >85% thermal warning and 3.0s Emergency Vent lockout at 100% until heat drops below 50%', () => {
+      // Ramp across 85%
+      const warnStep = computeThermalStep({ heat: 82, thermalLockout: false, thermalLockoutTimer: 0, heatRate: 20, dt: 0.5 });
+      expect(warnStep.heat).toBe(92);
+      expect(warnStep.crossedWarning).toBe(true);
+      expect(warnStep.thermalLockout).toBe(false);
+
+      // Hit 100% -> triggers 3.0s lockout
+      const lockStep = computeThermalStep({ heat: 95, thermalLockout: false, thermalLockoutTimer: 0, heatRate: 25, dt: 0.5 });
+      expect(lockStep.heat).toBe(100);
+      expect(lockStep.thermalLockout).toBe(true);
+      expect(lockStep.thermalLockoutTimer).toBe(3.0);
+      expect(lockStep.triggeredLockout).toBe(true);
+
+      // Mid-lockout after 1.5s: heat cools (-18/s => 73%), still locked
+      const midLock = computeThermalStep({
+        heat: lockStep.heat,
+        thermalLockout: lockStep.thermalLockout,
+        thermalLockoutTimer: lockStep.thermalLockoutTimer,
+        heatRate: 50,
+        dt: 1.5
+      });
+      expect(midLock.heat).toBe(73);
+      expect(midLock.thermalLockout).toBe(true);
+      expect(midLock.thermalLockoutTimer).toBe(1.5);
+
+      // After another 1.5s (3.0s total): heat = 46% < 50% and timer = 0 => lockout clears
+      const unlockStep = computeThermalStep({
+        heat: midLock.heat,
+        thermalLockout: midLock.thermalLockout,
+        thermalLockoutTimer: midLock.thermalLockoutTimer,
+        heatRate: 0,
+        dt: 1.5
+      });
+      expect(unlockStep.heat).toBe(46);
+      expect(unlockStep.thermalLockoutTimer).toBe(0);
+      expect(unlockStep.thermalLockout).toBe(false);
+    });
+
+    it('attenuates mining extraction yield linearly beyond optimal range (65m + 10m * miningLevel)', () => {
+      // LV 1 optimal range = 75m
+      expect(computeMiningDistanceAttenuation(50, 1)).toBe(1.0);
+      expect(computeMiningDistanceAttenuation(75, 1)).toBe(1.0);
+      // Beyond 75m by half of 55m falloff (102.5m) => 0.5
+      expect(computeMiningDistanceAttenuation(102.5, 1)).toBe(0.5);
+      // At or beyond 75 + 55 = 130m => 0
+      expect(computeMiningDistanceAttenuation(130, 1)).toBe(0);
+
+      // LV 3 optimal range = 95m; multiplier = 1 + 0.25 * (3 - 1) = 1.5
+      const yOpt = computeMiningYieldPerSec(20, 1.35, 3, 90);
+      expect(yOpt).toBeCloseTo(20 * 1.35 * 1.5, 4);
+      const yFar = computeMiningYieldPerSec(20, 1.35, 3, 95 + 27.5);
+      expect(yFar).toBeCloseTo(yOpt * 0.5, 4);
+    });
+
+    it('computes Magnetar inverse-square shear force, hull drain mitigation, and +/-10% station market rates', () => {
+      expect(computeMagnetarShearForce(0, 24000)).toBe(24000 / 25);
+      expect(computeMagnetarShearForce(100, 24000)).toBeCloseTo(24000 / 10025, 6);
+
+      expect(computeMagnetarHullDrain(1)).toBeCloseTo(4.5 * 0.88, 4);
+      expect(computeMagnetarHullDrain(5)).toBeCloseTo(4.5 * 0.4, 4);
+
+      expect(computeMarketRates(0)).toEqual([1, 1, 1]);
+      for (let visit = 1; visit <= 10; visit++) {
+        const rates = computeMarketRates(visit);
+        expect(rates).toHaveLength(3);
+        for (const r of rates) {
+          expect(r).toBeGreaterThanOrEqual(0.9);
+          expect(r).toBeLessThanOrEqual(1.1);
+        }
+      }
     });
   });
 });
