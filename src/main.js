@@ -13,6 +13,7 @@ import { audioEngine } from './audio/audioEngine.js';
 import { createWorldScene } from './engine/worldScene.js';
 import { createFlightController } from './engine/flightPhysics.js';
 import { createUIManager } from './ui/uiManager.js';
+import { createTelemetryOverlay } from './ui/telemetryOverlay.js';
 
 const canvas = document.getElementById('viewport-canvas');
 const world = createWorldScene(canvas);
@@ -31,6 +32,12 @@ ui = createUIManager({
   world,
   audio: audioEngine,
   flight
+});
+
+const telemetry = createTelemetryOverlay({
+  world,
+  flight,
+  audio: audioEngine
 });
 
 function handleSonarTrigger() {
@@ -71,9 +78,10 @@ flight.attachInputs({
   },
   onToggleFlightAssist: () => {
     STATE.flightAssist = !STATE.flightAssist;
-    audioEngine.playSelectionTick(STATE.flightAssist);
+    audioEngine.playFlightAssistToggle(STATE.flightAssist);
     emitStateChange('toast', { message: STATE.flightAssist ? 'FLIGHT ASSIST: ON' : 'FLIGHT ASSIST: OFF (NEWTONIAN DRIFT)' });
   },
+  onToggleTelemetry: (shiftKey) => telemetry.toggle(shiftKey),
   onRepairKit: () => useRepairKit(),
   onToggleAudio: () => ui.toggleAudioMute(),
   onToggleFloodlight: () => world.toggleFloodlights()
@@ -157,10 +165,12 @@ function tick(now) {
     launchBoostAudio ? 0.85 : Math.min(1, curSpd / Math.max(1, maxSpd)),
     isBoosting || launchBoostAudio,
     wantsMining,
-    extracting
+    extracting,
+    STATE.playing ? STATE.magnetarShearRatio : 0
   );
 
   ui.updateFrame(dt, { curSpd, isBoosting, bestAst, bestDist, dForge, inShip });
+  telemetry.update(dt);
   world.render();
 }
 
@@ -169,6 +179,7 @@ rafId = requestAnimationFrame(tick);
 // Proper resource & listener disposal on unload
 function cleanupAll() {
   cancelAnimationFrame(rafId);
+  telemetry.dispose();
   ui.dispose();
   flight.dispose();
   audioEngine.dispose();

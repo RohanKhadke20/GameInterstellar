@@ -57,6 +57,14 @@ export const CONFIG = {
   }
 };
 
+export const PHYSICS_DEFAULTS = {
+  dampingMult: 1.0,
+  thrustMult: 1.0,
+  energyRegenBase: 14.0,
+  thermalCoolRate: 18.5,
+  magnetarK: 24000
+};
+
 export const SHIP_CLASSES = {
   vanguard: { name: 'Vanguard Scout',      short: 'VANGUARD', hullMass: 10, baseSpeed: 45, boostSpeed: 84, accel: 52, drag: 1.48, rollAccel: 5.4, baseCargo: 120, baseHull: 100, armorMult: 0.95, scannerBonus: 55, laserMult: 1.0,  boostDrain: 17, accentHex: 0x00F5D4 },
   titan:    { name: 'Titan Hauler',        short: 'TITAN',    hullMass: 28, baseSpeed: 28, boostSpeed: 56, accel: 34, drag: 1.72, rollAccel: 4.2, baseCargo: 350, baseHull: 220, armorMult: 0.62, scannerBonus: 0,  laserMult: 1.35, boostDrain: 19, accentHex: 0xFCA311 },
@@ -193,6 +201,15 @@ export const STATE = {
   flightAssist: true,
   currentMass: 10,
   currentRegion: 'OPEN_SPACE',
+  magnetarShearRatio: 0,
+  telemetryTuning: false,
+  tuning: { ...PHYSICS_DEFAULTS },
+  telemetry: {
+    twr: 0,
+    accelMag: 0,
+    capNetRate: 0,
+    magnetarForce: 0
+  },
   dockingVisits: 0,
   marketRates: [1, 1, 1],
   cargo: initProf?.cargo ? [...initProf.cargo] : [0, 0, 0],
@@ -464,6 +481,10 @@ export function resetStateForTest(callsign = 'CMDR-ASTRA') {
   STATE.dockingVisits = 0;
   STATE.marketRates = [1, 1, 1];
   STATE.currentRegion = 'OPEN_SPACE';
+  STATE.magnetarShearRatio = 0;
+  STATE.telemetryTuning = false;
+  STATE.tuning = { ...PHYSICS_DEFAULTS };
+  STATE.telemetry = { twr: 0, accelMag: 0, capNetRate: 0, magnetarForce: 0 };
   recomputeProgression(false);
   STATE.hull = STATE.maxHull;
   STATE.energy = STATE.maxEnergy;
@@ -526,7 +547,8 @@ export function recomputeProgression(announce = false) {
   STATE.cargoCapacity = cls.baseCargo + (u.cargo - 1) * 60 + constructed * 6;
   STATE.scannerRange = 260 + cls.scannerBonus + (u.sonar - 1) * 75 + Math.floor((constructed + 1) / 2) * 40;
   STATE.maxEnergy = 100 + constructed * 12 + (u.thrust - 1) * 10;
-  STATE.energyRegen = 14 + constructed * 1.8 + (u.thrust - 1) * 2.2;
+  const rCapBase = STATE.tuning?.energyRegenBase ?? PHYSICS_DEFAULTS.energyRegenBase;
+  STATE.energyRegen = rCapBase + constructed * 1.8 + (u.thrust - 1) * 2.2;
   STATE.currentMass = computeShipMass(STATE.shipClass, STATE.cargo);
 
   emitStateChange('progression', { constructed, prevBuilt, announce });
@@ -795,6 +817,7 @@ export function executeEmergencyRecovery() {
   STATE.thermalWarned = false;
   STATE.velocity.set(0, 0, 0);
   STATE.angVel.set(0, 0, 0);
+  STATE.magnetarShearRatio = 0;
   STATE.currentMass = computeShipMass();
   persistProfiles();
   emitStateChange('hudUpdate');
@@ -805,6 +828,12 @@ export function executeEmergencyRecovery() {
       : 'EMERGENCY ESCAPE POD RECOVERY TO STAR-FORGE BAY'
   });
   return { lost, remaining };
+}
+
+export function resetPhysicsTuning() {
+  STATE.tuning = { ...PHYSICS_DEFAULTS };
+  recomputeProgression(false);
+  return STATE.tuning;
 }
 
 export function advanceOnboardingStep(expectedStep = null) {

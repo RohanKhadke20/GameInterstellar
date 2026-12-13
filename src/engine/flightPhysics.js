@@ -35,6 +35,7 @@ export function createFlightController({ world, audio, callbacks }) {
   const localBoxPt = new THREE.Vector3();
   const localClosest = new THREE.Vector3();
   let arcHazardTimer = 3.5;
+  let thermalAlarmCooldown = 0;
 
   function requestSafePointerLock() {
     if (STATE.touchMode || !canvas.requestPointerLock) return;
@@ -58,7 +59,10 @@ export function createFlightController({ world, audio, callbacks }) {
     }
     STATE.damageFlash = 0.68;
     STATE.shake = Math.max(STATE.shake, 0.42);
-    audio.playThud(impactSpeed / 28);
+    camera.getWorldQuaternion(SCRATCH.rotQuat);
+    SCRATCH.right.set(1, 0, 0).applyQuaternion(SCRATCH.rotQuat);
+    const pan = Math.max(-0.95, Math.min(0.95, -normal.dot(SCRATCH.right)));
+    audio.playHullImpact(impactSpeed, pan);
   }
 
   function resolveWorldCollisions(dt) {
@@ -237,19 +241,30 @@ export function createFlightController({ world, audio, callbacks }) {
     }
 
     // Newtonian force F = m * a => a = F / M_total
-    const thrustForce = cls.accel * hullMass * thrustMult * (isBoosting && SCRATCH.thrust.lengthSq() > 0.01 ? 2.15 : 1.0);
-    const newtonianAccel = thrustForce / Math.max(1, totalMass);
+    const baseThrustScale = STATE.tuning?.thrustMult ?? 1.0;
+    const dampingScale = STATE.tuning?.dampingMult ?? 1.0;
+    const coolRate = STATE.tuning?.thermalCoolRate ?? 18.5;
+    const magK = STATE.tuning?.magnetarK ?? CONFIG.world.magnetarK;
 
     const activeBoostBurn = isBoosting && SCRATCH.thrust.lengthSq() > 0.01;
+    const thrustForce = cls.accel * hullMass * thrustMult * baseThrustScale * (activeBoostBurn ? 2.15 : 1.0);
+    const newtonianAccel = thrustForce / Math.max(1, totalMass);
+    STATE.telemetry.twr = thrustForce / Math.max(1, totalMass * 9.81);
+
+    let capNetRate = 0;
     if (activeBoostBurn) {
       STATE.energy = Math.max(0, STATE.energy - cls.boostDrain * dt);
       STATE.shake = Math.max(STATE.shake, 0.085);
-    } else if (!isMiningInput) {
+      capNetRate -= cls.boostDrain;
+    } else if (isMiningInput) {
+      capNetRate -= 13;
+    } else {
       STATE.energy = Math.min(STATE.maxEnergy, STATE.energy + STATE.energyRegen * dt);
+      capNetRate += STATE.energyRegen;
     }
 
     // Unified Thermal Heat Gauge & 3.0s Emergency Vent Lockout
-    let heatRate = -18.5;
+    let heatRate = -coolRate;
     if (activeBoostBurn || isMiningInput) {
       heatRate = (activeBoostBurn ? 39.0 : 0) + (isMiningInput ? 35.0 : 0);
     }
@@ -264,18 +279,32 @@ export function createFlightController({ world, audio, callbacks }) {
     STATE.thermalLockout = therm.thermalLockout;
     STATE.thermalLockoutTimer = therm.thermalLockoutTimer;
     if (therm.crossedWarning) {
-      audio.playThermalWarning(false);
+      audio.playThermalWarningPulse();
+      thermalAlarmCooldown = 0.85;
       emitStateChange('toast', { message: 'THERMAL WARNING: CORE HEAT >85%' });
+    } else if (STATE.playing && !STATE.thermalLockout && STATE.heat > 85) {
+      thermalAlarmCooldown -= dt;
+      if (thermalAlarmCooldown <= 0) {
+        audio.playThermalWarningPulse();
+        thermalAlarmCooldown = 0.85;
+      }
+    } else {
+      thermalAlarmCooldown = 0;
     }
     if (therm.triggeredLockout) {
-      audio.playThermalWarning(true);
+      audio.playEmergencyVentHiss(1.65);
       emitStateChange('toast', { message: 'EMERGENCY THERMAL VENT — 3.0S LOCKOUT' });
     }
 
     // Region-Specific Environmental Hazard Physics
+    let fMagLocal = 0;
     if (STATE.playing) {
+      if (STATE.currentRegion !== 'MAGNETAR_TRENCH') {
+        STATE.magnetarShearRatio = 0;
+      }
       if (STATE.currentRegion === 'KELP_NEBULA' && STATE.upgrades.sonar < 2) {
         STATE.energy = Math.max(0, STATE.energy - 1.5 * dt);
+        capNetRate -= 1.5;
       } else if (STATE.currentRegion === 'DERELICT_GRAVEYARD') {
         arcHazardTimer -= dt;
         if (arcHazardTimer <= 0) {
@@ -296,27 +325,35 @@ export function createFlightController({ world, audio, callbacks }) {
       } else if (STATE.currentRegion === 'MAGNETAR_TRENCH') {
         SCRATCH.toCenter.subVectors(CONFIG.world.magnetarPos, shipGroup.position);
         const dMag = SCRATCH.toCenter.length();
-        const fMag = computeMagnetarShearForce(dMag, CONFIG.world.magnetarK);
+        fMagLocal = computeMagnetarShearForce(dMag, magK);
+        STATE.magnetarShearRatio = Math.max(0, Math.min(1, fMagLocal / 8.0));
         if (dMag > 0.01) {
           SCRATCH.toCenter.divideScalar(dMag);
           magSwirlScratch.crossVectors(SCRATCH.toCenter, SCRATCH.axisY).normalize();
-          const magAccel = fMag / Math.max(1, totalMass);
+          const magAccel = fMagLocal / Math.max(1, totalMass);
           STATE.velocity.addScaledVector(SCRATCH.toCenter, magAccel * 0.45 * dt);
           STATE.velocity.addScaledVector(magSwirlScratch, magAccel * 0.85 * dt);
         }
         const magDrain = computeMagnetarHullDrain(STATE.upgrades.hull);
         STATE.hull = Math.max(0, STATE.hull - magDrain * dt);
       }
+    } else {
+      STATE.magnetarShearRatio = 0;
     }
+    STATE.telemetry.capNetRate = capNetRate;
+    STATE.telemetry.magnetarForce = fMagLocal;
 
+    let appliedAccelMag = 0;
     if (SCRATCH.thrust.lengthSq() > 0.001) {
       const len = Math.min(1, SCRATCH.thrust.length());
-      SCRATCH.thrust.normalize().multiplyScalar(len * newtonianAccel * dt);
+      appliedAccelMag = len * newtonianAccel;
+      SCRATCH.thrust.normalize().multiplyScalar(appliedAccelMag * dt);
       STATE.velocity.add(SCRATCH.thrust);
     }
+    STATE.telemetry.accelMag = appliedAccelMag;
 
     if (STATE.flightAssist) {
-      STATE.velocity.multiplyScalar(Math.exp(-cls.drag * massInertiaRatio * dt));
+      STATE.velocity.multiplyScalar(Math.exp(-cls.drag * dampingScale * massInertiaRatio * dt));
     }
 
     const maxSpd = (isBoosting ? cls.boostSpeed : cls.baseSpeed) * thrustMult;
@@ -365,6 +402,11 @@ export function createFlightController({ world, audio, callbacks }) {
       if (code === 'Space' && STATE.playing) e.preventDefault();
       STATE.keys[code] = true;
 
+      if (code === 'F3') {
+        e.preventDefault();
+        handlers.onToggleTelemetry?.(e.shiftKey);
+        return;
+      }
       if (code === 'Escape') {
         handlers.onEscape?.();
         return;
@@ -382,7 +424,7 @@ export function createFlightController({ world, audio, callbacks }) {
 
     const onMouseDown = (e) => {
       audio.unlock();
-      if (!STATE.playing) return;
+      if (!STATE.playing || STATE.telemetryTuning) return;
       if (!STATE.touchMode && document.pointerLockElement !== canvas) requestSafePointerLock();
       if (e.button === 0) {
         STATE.miningActive = true;
@@ -398,7 +440,7 @@ export function createFlightController({ world, audio, callbacks }) {
     };
 
     const onMouseMove = (e) => {
-      if (!STATE.playing) return;
+      if (!STATE.playing || STATE.telemetryTuning) return;
       if (document.pointerLockElement === canvas || STATE.draggingLook) {
         STATE.mouseDeltaX += e.movementX || 0;
         STATE.mouseDeltaY += e.movementY || 0;

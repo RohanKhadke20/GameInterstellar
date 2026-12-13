@@ -19,6 +19,13 @@ export class ProceduralAudioEngine {
     this.crackleGain = null;
     this.crackleFilter = null;
     this.crackleLfo = null;
+    this.magOsc1 = null;
+    this.magOsc2 = null;
+    this.magFilter = null;
+    this.magGain = null;
+    this.magLfo = null;
+    this.noiseBurstBuf = null;
+    this.pinkNoiseBuf = null;
     this.cleanupTimers = new Set();
   }
 
@@ -126,6 +133,61 @@ export class ProceduralAudioEngine {
       this.crackleGain.connect(this.sfxBus);
       this.crackleSrc.start();
 
+      // 3. Shared reusable noise buffers for hull impact crunch & emergency thermal vent hiss
+      const impactBuf = this.ctx.createBuffer(1, Math.floor(sr * 0.25), sr);
+      const impData = impactBuf.getChannelData(0);
+      for (let i = 0; i < impData.length; i++) {
+        impData[i] = Math.random() * 2 - 1;
+      }
+      this.noiseBurstBuf = impactBuf;
+
+      // Pink-weighted noise buffer (Paul Kellet's 3-pole approximation) for pressurized steam/coolant vent
+      const pinkBuf = this.ctx.createBuffer(1, Math.floor(sr * 1.8), sr);
+      const pData = pinkBuf.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < pData.length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99765 * b0 + white * 0.099046;
+        b1 = 0.96300 * b1 + white * 0.2965164;
+        b2 = 0.57000 * b2 + white * 1.0526913;
+        pData[i] = (b0 + b1 + b2 + white * 0.1848) * 0.16;
+      }
+      this.pinkNoiseBuf = pinkBuf;
+
+      // 4. Abyssal Magnetar Trench low-frequency electromagnetic hum modulation
+      this.magFilter = this.ctx.createBiquadFilter();
+      this.magFilter.type = 'lowpass';
+      this.magFilter.frequency.value = 115;
+      this.magFilter.Q.value = 3.2;
+
+      this.magGain = this.ctx.createGain();
+      this.magGain.gain.value = 0;
+
+      this.magOsc1 = this.ctx.createOscillator();
+      this.magOsc1.type = 'sine';
+      this.magOsc1.frequency.value = 54;
+
+      this.magOsc2 = this.ctx.createOscillator();
+      this.magOsc2.type = 'triangle';
+      this.magOsc2.frequency.value = 108;
+
+      this.magLfo = this.ctx.createOscillator();
+      this.magLfo.type = 'sine';
+      this.magLfo.frequency.value = 4.2;
+      const magLfoDepth = this.ctx.createGain();
+      magLfoDepth.gain.value = 58;
+      this.magLfo.connect(magLfoDepth);
+      magLfoDepth.connect(this.magFilter.frequency);
+
+      this.magOsc1.connect(this.magFilter);
+      this.magOsc2.connect(this.magFilter);
+      this.magFilter.connect(this.magGain);
+      this.magGain.connect(this.sfxBus);
+
+      this.magOsc1.start();
+      this.magOsc2.start();
+      this.magLfo.start();
+
       this.initialized = true;
     } catch {
       this.initialized = false;
@@ -140,7 +202,7 @@ export class ProceduralAudioEngine {
     this.sfxBus.gain.setTargetAtTime(STATE.volumes.sfx, now, 0.05);
   }
 
-  updateContinuous(speedRatio, boosting, mining, extracting) {
+  updateContinuous(speedRatio, boosting, mining, extracting, magnetarShear = 0) {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
     const freq = 38 + speedRatio * 42 + (boosting ? 34 : 0);
@@ -154,6 +216,16 @@ export class ProceduralAudioEngine {
     this.laserOsc1.frequency.setTargetAtTime(extracting ? 360 : 300, now, 0.05);
     this.laserOsc2.frequency.setTargetAtTime(extracting ? 720 : 600, now, 0.05);
     this.crackleGain.gain.setTargetAtTime(mining && extracting ? 0.18 : 0, now, 0.04);
+
+    if (this.magGain && this.magOsc1 && this.magOsc2 && this.magFilter && this.magLfo) {
+      const shear = Math.max(0, Math.min(1, magnetarShear));
+      const targetMagGain = shear > 0.005 ? 0.03 + shear * 0.13 : 0;
+      this.magGain.gain.setTargetAtTime(targetMagGain, now, 0.12);
+      this.magOsc1.frequency.setTargetAtTime(52 + shear * 24, now, 0.12);
+      this.magOsc2.frequency.setTargetAtTime(104 + shear * 48, now, 0.12);
+      this.magFilter.frequency.setTargetAtTime(110 + shear * 210, now, 0.12);
+      this.magLfo.frequency.setTargetAtTime(3.5 + shear * 7.5, now, 0.12);
+    }
   }
 
   // 3. Sonar Scanner Ping: Deep resonant sine sweep with stereo delay feedback echo
@@ -331,39 +403,204 @@ export class ProceduralAudioEngine {
     });
   }
 
-  playThud(intensity = 0.5) {
+  // Velocity-scaled & stereo-panned metallic hull thud (110Hz -> 38Hz) + filtered noise crunch
+  playHullImpact(vRel = 14, pan = 0) {
     if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(92, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + 0.22);
-    gain.gain.setValueAtTime(Math.min(0.4, intensity * 0.35), now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    osc.connect(gain);
-    gain.connect(this.sfxBus);
-    osc.start(now);
-    osc.stop(now + 0.25);
+    const clampedPan = Math.max(-0.95, Math.min(0.95, pan || 0));
+    const speedNorm = Math.max(0.16, Math.min(1.0, (Math.max(8, vRel) - 8) / 26 + 0.16));
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = clampedPan;
+    panner.connect(this.sfxBus);
+
+    // 1. Metallic hull thud (110Hz -> 38Hz exponential drop + metallic overtone)
+    const thudOsc = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thudOsc.type = 'triangle';
+    thudOsc.frequency.setValueAtTime(110, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(38, now + 0.26);
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(0.14 + speedNorm * 0.28, now + 0.008);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    thudOsc.connect(thudGain);
+    thudGain.connect(panner);
+    thudOsc.start(now);
+    thudOsc.stop(now + 0.30);
+
+    const clangOsc = this.ctx.createOscillator();
+    const clangGain = this.ctx.createGain();
+    clangOsc.type = 'sine';
+    clangOsc.frequency.setValueAtTime(248, now);
+    clangOsc.frequency.exponentialRampToValueAtTime(132, now + 0.15);
+    clangGain.gain.setValueAtTime(0.001, now);
+    clangGain.gain.linearRampToValueAtTime(0.05 + speedNorm * 0.09, now + 0.006);
+    clangGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
+    clangOsc.connect(clangGain);
+    clangGain.connect(panner);
+    clangOsc.start(now);
+    clangOsc.stop(now + 0.19);
+
+    // 2. Short filtered noise crunch
+    if (this.noiseBurstBuf) {
+      const crunchSrc = this.ctx.createBufferSource();
+      crunchSrc.buffer = this.noiseBurstBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(980, now);
+      bp.frequency.exponentialRampToValueAtTime(320, now + 0.14);
+      bp.Q.value = 1.6;
+
+      const crunchGain = this.ctx.createGain();
+      crunchGain.gain.setValueAtTime(0.001, now);
+      crunchGain.gain.linearRampToValueAtTime(0.08 + speedNorm * 0.22, now + 0.005);
+      crunchGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.15);
+
+      crunchSrc.connect(bp);
+      bp.connect(crunchGain);
+      crunchGain.connect(panner);
+      crunchSrc.start(now);
+      crunchSrc.stop(now + 0.17);
+    }
+
+    const tid = setTimeout(() => {
+      this.cleanupTimers.delete(tid);
+      try { panner.disconnect(); } catch {}
+    }, 450);
+    this.cleanupTimers.add(tid);
+  }
+
+  playThud(intensity = 0.5, pan = 0) {
+    const approxVRel = 8 + Math.max(0.1, intensity) * 24;
+    this.playHullImpact(approxVRel, pan);
+  }
+
+  // Rhythmic dual-tone amber warning pulse (680Hz / 880Hz square-sine blend through bandpass)
+  playThermalWarningPulse() {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const tones = [680, 880];
+    tones.forEach((freq, idx) => {
+      const t = now + idx * 0.11;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freq, t);
+      bp.Q.value = 2.4;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.09);
+
+      const sq = this.ctx.createOscillator();
+      const sqGain = this.ctx.createGain();
+      sq.type = 'square';
+      sq.frequency.setValueAtTime(freq, t);
+      sqGain.gain.value = 0.38;
+
+      const sn = this.ctx.createOscillator();
+      const snGain = this.ctx.createGain();
+      sn.type = 'sine';
+      sn.frequency.setValueAtTime(freq, t);
+      snGain.gain.value = 0.62;
+
+      sq.connect(sqGain);
+      sn.connect(snGain);
+      sqGain.connect(bp);
+      snGain.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.sfxBus);
+
+      sq.start(t);
+      sn.start(t);
+      sq.stop(t + 0.105);
+      sn.stop(t + 0.105);
+    });
+  }
+
+  // Pressurized steam/coolant release hiss (pink noise routed through sweeping high-pass filter)
+  playEmergencyVentHiss(duration = 1.65) {
+    if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    if (this.pinkNoiseBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.pinkNoiseBuf;
+
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(420, now);
+      hp.frequency.exponentialRampToValueAtTime(3600, now + duration);
+      hp.Q.value = 1.2;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.28, now + 0.035);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+      src.connect(hp);
+      hp.connect(gain);
+      gain.connect(this.sfxBus);
+      src.start(now);
+      src.stop(now + Math.min(duration + 0.05, 1.78));
+    }
+
+    // Pneumatic valve drop layer
+    const valve = this.ctx.createOscillator();
+    const vGain = this.ctx.createGain();
+    valve.type = 'sawtooth';
+    valve.frequency.setValueAtTime(195, now);
+    valve.frequency.exponentialRampToValueAtTime(52, now + 0.35);
+    vGain.gain.setValueAtTime(0.001, now);
+    vGain.gain.linearRampToValueAtTime(0.11, now + 0.015);
+    vGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.38);
+    valve.connect(vGain);
+    vGain.connect(this.sfxBus);
+    valve.start(now);
+    valve.stop(now + 0.40);
   }
 
   playThermalWarning(isLockout = false) {
+    if (isLockout) this.playEmergencyVentHiss(1.65);
+    else this.playThermalWarningPulse();
+  }
+
+  // Mechanical relay click + ascending/descending two-note confirmation chirp for Flight Assist [Z]
+  playFlightAssistToggle(enabled = true) {
     if (!this.initialized || !STATE.audioEnabled || !this.ctx) return;
     const now = this.ctx.currentTime;
-    const notes = isLockout ? [880, 620, 440] : [980, 740];
+
+    // Mechanical relay click transient
+    if (this.noiseBurstBuf) {
+      const clickSrc = this.ctx.createBufferSource();
+      clickSrc.buffer = this.noiseBurstBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 2400;
+      const cGain = this.ctx.createGain();
+      cGain.gain.setValueAtTime(0.18, now);
+      cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.018);
+      clickSrc.connect(hp);
+      hp.connect(cGain);
+      cGain.connect(this.sfxBus);
+      clickSrc.start(now);
+      clickSrc.stop(now + 0.022);
+    }
+
+    const notes = enabled ? [520, 780] : [780, 460];
     notes.forEach((freq, idx) => {
-      const t = now + idx * 0.09;
+      const t = now + 0.025 + idx * 0.065;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
-      osc.type = isLockout ? 'sawtooth' : 'triangle';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(isLockout ? 0.14 : 0.10, t + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.18);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.085);
       osc.connect(gain);
       gain.connect(this.sfxBus);
       osc.start(t);
-      osc.stop(t + 0.2);
+      osc.stop(t + 0.095);
     });
   }
 
@@ -490,6 +727,9 @@ export class ProceduralAudioEngine {
       this.laserOsc2?.stop();
       this.crackleSrc?.stop();
       this.crackleLfo?.stop();
+      this.magOsc1?.stop();
+      this.magOsc2?.stop();
+      this.magLfo?.stop();
       this.ctx.close();
     } catch {}
     this.ctx = null;
